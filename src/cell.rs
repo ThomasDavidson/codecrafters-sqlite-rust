@@ -67,6 +67,7 @@ pub struct RecordBody {
     sqlite_type: RecordBodyFormat,
     sqlite_name: RecordBodyFormat,
     pub sqlite_table_name: RecordBodyFormat,
+    pub root_page: u8,
 }
 impl RecordBody {
     fn deserialize(record_header: &RecordHeader, file: &mut File) -> Result<Self, io::Error> {
@@ -82,10 +83,15 @@ impl RecordBody {
         file.read_exact(&mut buffer)?;
         let sqlite_table_name = RecordBodyFormat::deserialize(&record_header.table_size, &buffer);
 
+        let mut buffer = [0; 1];
+        file.read_exact(&mut buffer)?;
+        let root_page = buffer[0];
+
         Ok(Self {
             sqlite_type,
             sqlite_name,
             sqlite_table_name,
+            root_page,
         })
     }
 }
@@ -95,14 +101,18 @@ enum RecordHeaderFormat {
     Null,
     Twos8,
     String(u8),
+    One,
+    Internal,
 }
 impl RecordHeaderFormat {
     fn parse_header(byte: u8) -> Self {
         match byte {
             0 => Self::Null,
             1 => Self::Twos8,
-            a if byte >= 13 => Self::String((a - 13) / 2),
-            _ => panic!(),
+            9 => Self::One,
+            10 | 11 => Self::Internal,
+            b if byte >= 13 => Self::String((b - 13) / 2),
+            b => panic!("{b}"),
         }
     }
     fn size(&self) -> usize {
@@ -110,6 +120,8 @@ impl RecordHeaderFormat {
             Self::Null => 0,
             Self::Twos8 => 1,
             Self::String(size) => *size as usize,
+            Self::Internal => 0,
+            Self::One => 1,
         }
     }
 }
@@ -124,7 +136,12 @@ impl RecordBodyFormat {
             RecordHeaderFormat::String(size) => {
                 Self::String(bytes.iter().map(|b| *b as char).collect::<String>())
             }
-            _ => todo!(),
+            _ => panic!("{record_header_format:?}"),
+        }
+    }
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::String(str) => &str,
         }
     }
 }

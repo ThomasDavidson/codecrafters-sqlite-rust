@@ -8,6 +8,7 @@ pub struct BTreeHeader {
     freeblock: Freeblock,
     pub number_tables: u16,
     cell_content_start: u32,
+    fragmented_free_bytes: u8,
 }
 
 #[derive(Debug)]
@@ -37,6 +38,7 @@ impl BTreeHeader {
                 0 => 65536,
                 a => a as u32,
             },
+            fragmented_free_bytes: b_tree_header[7],
         })
     }
 }
