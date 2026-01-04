@@ -1,25 +1,64 @@
+mod b_tree;
+use b_tree::BTreeHeader;
+mod cell;
+use cell::Cell;
+
 use anyhow::{Result, bail};
 use std::fs::File;
+use std::io;
+use std::io::SeekFrom;
 use std::io::prelude::*;
 
 struct Header {
     page_size: u16,
 }
 impl Header {
-    fn deserialize(header: [u8; 100]) -> Self {
-        Self {
+    fn deserialize(file: &mut File) -> std::result::Result<Self, io::Error> {
+        let mut header = [0; 100];
+        file.read_exact(&mut header)?;
+
+        Ok(Self {
             page_size: u16::from_be_bytes([header[16], header[17]]),
-        }
+        })
     }
 }
-struct BTreeHeader {
-    number_tables: u16,
+
+struct Sqlite {
+    header: Header,
+    btree_header: BTreeHeader,
+    cells: Vec<Cell>,
 }
-impl BTreeHeader {
-    fn deserialize(header: [u8; 12]) -> Self {
-        Self {
-            number_tables: u16::from_be_bytes([header[3], header[4]]),
-        }
+impl Sqlite {
+    fn deserialize(file: &mut File) -> std::result::Result<Self, io::Error> {
+        let header = Header::deserialize(file)?;
+
+        let btree_header = BTreeHeader::deserialize(file)?;
+
+        let cell_offsets = {
+            let mut cell_offsets = Vec::new();
+            for _ in 0..btree_header.number_tables {
+                let mut cell_offset = [0; 2];
+                file.read_exact(&mut cell_offset)?;
+                cell_offsets.push(u16::from_be_bytes([cell_offset[0], cell_offset[1]]))
+            }
+            cell_offsets
+        };
+
+        let cells = {
+            let mut cells = Vec::new();
+            for cell_offset in &cell_offsets {
+                file.seek(SeekFrom::Start(*cell_offset as u64))?;
+                let cell = Cell::deserialize(file)?;
+                cells.push(cell);
+            }
+            cells
+        };
+
+        Ok(Self {
+            header,
+            btree_header,
+            cells,
+        })
     }
 }
 
@@ -32,24 +71,24 @@ fn main() -> Result<()> {
         _ => {}
     }
 
+    let mut file = File::open(&args[1])?;
+    let sqlite = Sqlite::deserialize(&mut file)?;
+
     // Parse command and act accordingly
     let command = &args[2];
     match command.as_str() {
         ".dbinfo" => {
-            let mut file = File::open(&args[1])?;
-            let mut header = [0; 100];
-            file.read_exact(&mut header)?;
-            let header = Header::deserialize(header);
-
-            let mut b_tree_header = [0; 12];
-            file.read_exact(&mut b_tree_header)?;
-            let b_tree_header = BTreeHeader::deserialize(b_tree_header);
-
-            // You can use print statements as follows for debugging, they'll be visible when running tests.
-            eprintln!("Logs from your program will appear here!");
-
-            println!("database page size: {}", header.page_size);
-            println!("number of tables: {}", b_tree_header.number_tables);
+            println!("database page size: {}", sqlite.header.page_size);
+            println!("number of tables: {}", sqlite.btree_header.number_tables);
+        }
+        ".tables" => {
+            for cell in &sqlite.cells {
+                if cell.internal {
+                    continue;
+                }
+                print!("{} ", cell.record_body.sqlite_table_name);
+            }
+            println!();
         }
         _ => bail!("Missing or invalid command passed: {}", command),
     }

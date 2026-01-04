@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="RemoteTargetsManager">
+    <targets>
+      <target name="WSL - Ubuntu" type="wsl" uuid="1c2f07dc-e40f-46a0-89e7-e742079b4721">
+        <config>
+          <option name="distributionMsId" value="Ubuntu" />
+          <option name="projectRootOnTarget" value="{exitCode=0, timeout=false, cancelled=false, stdout=/tmp/tmp.gnqgzjvPQh&#13;&#10;, stderr=}/codecrafters-sqlite-rust" />
+        </config>
+        <ContributedStateBase type="RsLanguageRuntime">
+          <config>
+            <option name="cargoPath" value="/home/thomas/.cargo/bin/cargo" />
+            <option name="cargoVersion" value="1.92.0 (344c4567c 2025-10-21)" />
+            <option name="rustcPath" value="/home/thomas/.cargo/bin/rustc" />
+            <option name="rustcVersion" value="1.92.0 (ded5c06cf 2025-12-08)" />
+          </config>
+        </ContributedStateBase>
+        <ContributedStateBase type="RsLanguageRuntime">
+          <config />
+        </ContributedStateBase>
+      </target>
+    </targets>
+  </component>
+</project>
