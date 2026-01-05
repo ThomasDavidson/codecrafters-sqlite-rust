@@ -1,7 +1,9 @@
 mod b_tree;
 use b_tree::BTreeHeader;
 mod cell;
-use cell::Cell;
+use cell::{Cell, RecordBodyFormat, varint_decode};
+mod sql;
+use sql::{Row, Sql};
 
 use anyhow::{Result, bail};
 use std::fs::File;
@@ -67,6 +69,7 @@ impl Sqlite {
             for cell_offset in &cell_offsets.pointers {
                 file.seek(SeekFrom::Start(*cell_offset as u64))?;
                 let cell = Cell::deserialize(file)?;
+
                 cells.push(cell);
             }
             cells
@@ -77,6 +80,18 @@ impl Sqlite {
             btree_header,
             cells,
         })
+    }
+    fn get_rows(&self, table: &str) -> Option<Vec<Row>> {
+        let cell = self
+            .cells
+            .iter()
+            .find(|cell| cell.record_body.sqlite_table_name.as_str() == table)?;
+
+        let Sql::Create { rows } = cell.sql.as_ref().unwrap() else {
+            return None;
+        };
+
+        Some(rows.clone())
     }
     fn get_table_root(&self, table: &str) -> Option<u8> {
         let cell = self
@@ -99,14 +114,17 @@ fn main() -> Result<()> {
 
     let mut file = File::open(&args[1])?;
     let sqlite = Sqlite::deserialize(&mut file, true)?;
+    eprintln!("sqlite: {sqlite:#X?}");
 
     let page_offset = sqlite.header.as_ref().unwrap().page_size as u64;
+    eprintln!("{page_offset}");
 
     file.seek(SeekFrom::Start(page_offset))?;
     let b_tree = BTreeHeader::deserialize(&mut file)?;
-
-    eprintln!("sqlite: {sqlite:#X?}");
     eprintln!("b_tree: {b_tree:X?}");
+
+    let cell_offsets = CellPointer::deserialize(&mut file, b_tree.number_tables)?;
+    eprintln!("cell_offsets: {cell_offsets:X?}");
 
     // Parse command and act accordingly
     let command = &args[2];
@@ -125,15 +143,44 @@ fn main() -> Result<()> {
             println!();
         }
         command if command.to_ascii_lowercase().starts_with("select") => {
-            let table = command.split(" ").last().unwrap();
-            eprintln!("table: {table}");
+            let Sql::Select {
+                table,
+                row: row_sql,
+            } = Sql::deserialize(command)
+            else {
+                panic!()
+            };
 
-            let root = sqlite.get_table_root(table);
+            if row_sql.to_ascii_lowercase() == "count(*)" {
+                let root = sqlite.get_table_root(&table);
 
-            eprintln!("root: {root:?}");
+                if root == Some(2) {
+                    println!("{}", b_tree.number_tables);
+                }
+            } else {
+                for offset in cell_offsets.pointers {
+                    file.seek(SeekFrom::Start(offset as u64 + 0x1000))?;
+                    let mut buffer = [0; 1];
+                    file.read_exact(&mut buffer)?;
+                    let (size, _) = varint_decode(&buffer);
 
-            if root == Some(2) {
-                println!("{}", b_tree.number_tables);
+                    let mut buffer = vec![0; 1 + size as usize];
+                    file.read_exact(&mut buffer)?;
+
+                    // skip two bytes for some reason
+                    let buffer = &buffer[2..];
+
+                    let rows = sqlite.get_rows(&table).unwrap();
+
+                    let table = RecordBodyFormat::read_rows(&rows, &buffer);
+
+                    let (_row, value) = table
+                        .iter()
+                        .find(|(row, value)| row.name == row_sql)
+                        .unwrap();
+
+                    println!("{value}");
+                }
             }
         }
         _ => bail!("Missing or invalid command passed: {}", command),

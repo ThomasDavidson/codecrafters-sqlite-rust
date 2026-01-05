@@ -7,7 +7,7 @@ pub struct BTreeHeader {
     flag: u8,
     freeblock: Freeblock,
     pub number_tables: u16,
-    cell_content_start: u32,
+    pub cell_content_start: u32,
     fragmented_free_bytes: u8,
 }
 
