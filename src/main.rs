@@ -145,13 +145,13 @@ fn main() -> Result<()> {
         command if command.to_ascii_lowercase().starts_with("select") => {
             let Sql::Select {
                 table,
-                row: row_sql,
+                rows: rows_sql,
             } = Sql::deserialize(command)
             else {
                 panic!()
             };
 
-            if row_sql.to_ascii_lowercase() == "count(*)" {
+            if &rows_sql[0].to_ascii_lowercase() == "count(*)" {
                 let root = sqlite.get_table_root(&table);
 
                 if root == Some(2) {
@@ -170,16 +170,23 @@ fn main() -> Result<()> {
                     // skip two bytes for some reason
                     let buffer = &buffer[2..];
 
-                    let rows = sqlite.get_rows(&table).unwrap();
+                    let sqlite_rows = sqlite.get_rows(&table).unwrap();
 
-                    let table = RecordBodyFormat::read_rows(&rows, &buffer);
+                    let table = RecordBodyFormat::read_rows(&sqlite_rows, &buffer);
 
-                    let (_row, value) = table
-                        .iter()
-                        .find(|(row, value)| row.name == row_sql)
-                        .unwrap();
+                    for (i, select_row) in rows_sql.iter().enumerate() {
+                        let (_row, value) = table
+                            .iter()
+                            .find(|(row, value)| &row.name == select_row)
+                            .unwrap();
 
-                    println!("{value}");
+                        print!("{value}");
+
+                        if i + 1 != rows_sql.len() {
+                            print!("|")
+                        }
+                    }
+                    println!();
                 }
             }
         }

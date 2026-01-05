@@ -3,7 +3,7 @@ use regex::Regex;
 #[derive(Debug)]
 pub enum Sql {
     Create { rows: Vec<Row> },
-    Select { table: String, row: String },
+    Select { table: String, rows: Vec<String> },
 }
 impl Sql {
     pub fn deserialize(text: &str) -> Self {
@@ -14,14 +14,15 @@ impl Sql {
         match sql_type {
             SqlKeyword::Select => {
                 let regex =
-                    Regex::new(r"(?<from>\w+) (?<row>[\w()*]+) (?<select>\w+) (?<table>\w+)")
+                    Regex::new(r"(?<from>\w+) (?<row>[\w()*, ]+) (?<select>\w+) (?<table>\w+)")
                         .unwrap();
                 let caps = regex.captures(&text).unwrap();
 
                 let table = caps["table"].to_string();
                 let row = caps["row"].to_string();
+                let rows = row.split(", ").map(|str| str.to_string()).collect();
 
-                Sql::Select { table, row }
+                Sql::Select { table, rows }
             }
             SqlKeyword::Create => {
                 let regex = Regex::new(r"([\w ]+)").unwrap();
