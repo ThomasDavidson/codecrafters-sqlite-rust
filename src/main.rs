@@ -1,9 +1,11 @@
+#![recursion_limit = "256"]
+
 mod b_tree;
 use b_tree::BTreeHeader;
 mod cell;
 use cell::{Cell, RecordBodyFormat, varint_decode};
 mod sql;
-use sql::{Row, Sql};
+use sql::{Row, Sql, SqlKeyword, SqlToken};
 
 use anyhow::{Result, bail};
 use std::fs::File;
@@ -87,11 +89,7 @@ impl Sqlite {
             .iter()
             .find(|cell| cell.record_body.sqlite_table_name.as_str() == table)?;
 
-        let Sql::Create { rows } = cell.sql.as_ref().unwrap() else {
-            return None;
-        };
-
-        Some(rows.clone())
+        Some(cell.sql.as_ref()?.get_rows()?)
     }
     fn get_table_root(&self, table: &str) -> Option<u8> {
         let cell = self
@@ -114,17 +112,17 @@ fn main() -> Result<()> {
 
     let mut file = File::open(&args[1])?;
     let sqlite = Sqlite::deserialize(&mut file, true)?;
-    eprintln!("sqlite: {sqlite:#X?}");
+    // eprintln!("sqlite: {sqlite:#X?}");
 
     let page_offset = sqlite.header.as_ref().unwrap().page_size as u64;
-    eprintln!("{page_offset}");
+    // eprintln!("{page_offset}");
 
     file.seek(SeekFrom::Start(page_offset))?;
     let b_tree = BTreeHeader::deserialize(&mut file)?;
-    eprintln!("b_tree: {b_tree:X?}");
+    // eprintln!("b_tree: {b_tree:X?}");
 
     let cell_offsets = CellPointer::deserialize(&mut file, b_tree.number_tables)?;
-    eprintln!("cell_offsets: {cell_offsets:X?}");
+    // eprintln!("cell_offsets: {cell_offsets:X?}");
 
     // Parse command and act accordingly
     let command = &args[2];
@@ -143,15 +141,42 @@ fn main() -> Result<()> {
             println!();
         }
         command if command.to_ascii_lowercase().starts_with("select") => {
-            let Sql::Select {
-                table,
-                rows: rows_sql,
-            } = Sql::deserialize(command)
+            let sql = Sql::deserialize(command);
+
+            let SqlToken::Literal {
+                sql_keyword: command,
+                string: row,
+            } = &sql.sql_tokens[0]
             else {
                 panic!()
             };
 
-            if &rows_sql[0].to_ascii_lowercase() == "count(*)" {
+            let SqlToken::Literal {
+                sql_keyword: command2,
+                string: table,
+            } = &sql.sql_tokens[1]
+            else {
+                panic!()
+            };
+
+            let sql_clause: Option<(&SqlKeyword, &str)> = if sql.sql_tokens.len() >= 3 {
+                let SqlToken::Literal {
+                    sql_keyword: command3,
+                    string: filter,
+                } = &sql.sql_tokens[2]
+                else {
+                    panic!()
+                };
+                Some((command3, filter))
+            } else {
+                None
+            };
+
+            if command != &SqlKeyword::Select {
+                panic!()
+            }
+
+            if row == "count(*)" {
                 let root = sqlite.get_table_root(&table);
 
                 if root == Some(2) {
@@ -174,11 +199,30 @@ fn main() -> Result<()> {
 
                     let table = RecordBodyFormat::read_rows(&sqlite_rows, &buffer);
 
+                    let rows_sql: Vec<&str> = row.split(", ").collect();
                     for (i, select_row) in rows_sql.iter().enumerate() {
                         let (_row, value) = table
                             .iter()
-                            .find(|(row, value)| &row.name == select_row)
+                            .find(|(row, _value)| &row.name == select_row)
                             .unwrap();
+
+                        if let Some((SqlKeyword::Where, filter)) = sql_clause {
+                            let (clause_row, clause) = filter.split_once(" = ").unwrap();
+
+                            let (_row, value) = table
+                                .iter()
+                                .find(|(row, _value)| &row.name == clause_row)
+                                .unwrap();
+
+                            if clause.starts_with("'") && clause.ends_with("'") {
+                                let clause =
+                                    clause.strip_prefix("'").unwrap().strip_suffix("'").unwrap();
+
+                                if clause != value.as_str() {
+                                    continue;
+                                }
+                            }
+                        }
 
                         print!("{value}");
 

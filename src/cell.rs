@@ -1,7 +1,6 @@
 use crate::sql::{Row, Sql};
 use std::fmt::Formatter;
 use std::fs::File;
-use std::io::SeekFrom;
 use std::io::prelude::*;
 use std::{fmt, io};
 
@@ -35,7 +34,7 @@ impl Cell {
             None
         };
 
-        Ok(Self {
+         Ok(Self {
             size,
             row_id,
             record_header,

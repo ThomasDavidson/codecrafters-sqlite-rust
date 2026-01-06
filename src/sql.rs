@@ -1,42 +1,134 @@
 use regex::Regex;
+use std::cmp::PartialEq;
+use std::collections::VecDeque;
+use std::rc::Rc;
 
 #[derive(Debug)]
-pub enum Sql {
-    Create { rows: Vec<Row> },
-    Select { table: String, rows: Vec<String> },
+pub struct Sql {
+    pub sql_tokens: Vec<SqlToken>,
 }
+
 impl Sql {
     pub fn deserialize(text: &str) -> Self {
-        let regex = Regex::new(r"(?<type>\w+)").unwrap();
-        let caps = regex.captures(&text).unwrap();
-        let sql_type = SqlKeyword::parse(&caps["type"]).unwrap();
+        let strip_string = text.chars().filter(|c| !c.is_control()).collect::<String>();
+        let text = strip_string.as_str();
 
-        match sql_type {
-            SqlKeyword::Select => {
-                let regex =
-                    Regex::new(r"(?<from>\w+) (?<row>[\w()*, ]+) (?<select>\w+) (?<table>\w+)")
-                        .unwrap();
-                let caps = regex.captures(&text).unwrap();
+        let regex = Regex::new(r"((?:[\w'*]+|, | = | ?\(.*\))+)").unwrap();
 
-                let table = caps["table"].to_string();
-                let row = caps["row"].to_string();
-                let rows = row.split(", ").map(|str| str.to_string()).collect();
+        let mut keywords: Vec<&str> = Vec::new();
+        for (_, [capture]) in regex.captures_iter(text).map(|c| c.extract()) {
+            keywords.push(capture)
+        }
 
-                Sql::Select { table, rows }
-            }
-            SqlKeyword::Create => {
+        let sql_tokens = SqlToken::parse_multi(&mut keywords.into());
+
+        Self { sql_tokens }
+    }
+
+    pub fn get_rows(&self) -> Option<Vec<Row>> {
+        let token = self
+            .sql_tokens
+            .iter()
+            .find(|token| token.keyword() == SqlKeyword::Create)?;
+
+        token.rows()
+    }
+}
+
+#[derive(Debug)]
+pub enum SqlToken {
+    Literal {
+        sql_keyword: SqlKeyword,
+        string: String,
+    },
+    Complex {
+        sql_keyword: SqlKeyword,
+        inner: Rc<Self>,
+    },
+    Array {
+        modifiers: Vec<SqlKeyword>,
+        name: String,
+    },
+    Table {
+        name: String,
+        rows: Vec<Row>,
+    },
+    Row {
+        name: String,
+        sql_type: SqlType,
+        sql_keywords: Vec<SqlKeyword>,
+    },
+}
+impl SqlToken {
+    fn parse_multi(iter: &mut VecDeque<&str>) -> Vec<Self> {
+        let mut ret = Vec::new();
+
+        while let Some(s) = Self::parse(iter) {
+            ret.push(s);
+        }
+
+        ret
+    }
+    fn parse(iter: &mut VecDeque<&str>) -> Option<Self> {
+        let text = iter.pop_front()?;
+
+        let primary = SqlKeyword::parse(text);
+
+        let text2 = iter.pop_front()?;
+
+        let secondary_keyword = SqlKeyword::parse(text2);
+
+        let new = match (primary, text, secondary_keyword, text2) {
+            (Some(SqlKeyword::Table), _, None, string) => {
                 let regex = Regex::new(r"([\w ]+)").unwrap();
 
-                let (_, last) = text.split_once("(").unwrap();
+                let (name, last) = string.split_once("(").unwrap();
                 let mut rows = Vec::new();
+
                 for (_, [capture]) in regex.captures_iter(last).map(|c| c.extract()) {
                     rows.push(Row::parse(capture))
                 }
 
-                Sql::Create { rows }
+                Self::Table {
+                    name: name.to_string(),
+                    rows,
+                }
             }
+            (Some(sql_keyword), _, None, string) => Self::Literal {
+                sql_keyword,
+                string: string.to_string(),
+            },
+            (Some(sql_keyword), _, Some(_), _) => {
+                iter.push_front(text2);
+
+                Self::Complex {
+                    sql_keyword,
+                    inner: Rc::new(Self::parse(iter)?),
+                }
+            }
+            _ => return None,
+        };
+
+        Some(new)
+    }
+    fn keyword(&self) -> SqlKeyword {
+        match self {
+            Self::Literal { sql_keyword, .. } => sql_keyword.clone(),
+            Self::Complex { sql_keyword, .. } => sql_keyword.clone(),
+            Self::Table { .. } => SqlKeyword::Table,
             _ => panic!(),
         }
+    }
+    fn rows(&self) -> Option<Vec<Row>> {
+        let Self::Complex { sql_keyword, inner } = self else {
+            return None;
+        };
+
+        let Self::Table { name, rows } = &**inner else {
+            return None;
+        };
+
+        Some(rows.to_owned())
     }
 }
 
@@ -92,14 +184,18 @@ impl SqlType {
     }
 }
 
-#[derive(Debug, Clone)]
-enum SqlKeyword {
+#[derive(Debug, Clone, PartialEq)]
+pub enum SqlKeyword {
     Create,
     Select,
     Table,
     Primary,
     Key,
     AutoIncrement,
+    StartGroup,
+    EndGroup,
+    Where,
+    From,
 }
 impl SqlKeyword {
     fn parse(str: &str) -> Option<Self> {
@@ -110,6 +206,10 @@ impl SqlKeyword {
             "primary" => Self::Primary,
             "key" => Self::Key,
             "autoincrement" => Self::AutoIncrement,
+            "(" => Self::StartGroup,
+            ")" => Self::EndGroup,
+            "where" => Self::Where,
+            "from" => Self::From,
             _ => return None,
         })
     }
