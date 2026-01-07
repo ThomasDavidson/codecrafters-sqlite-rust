@@ -1,5 +1,4 @@
 use crate::sql::{Row, Sql};
-use anyhow::bail;
 use std::fmt::Formatter;
 use std::fs::File;
 use std::io::prelude::*;
@@ -8,16 +7,16 @@ use std::{fmt, io};
 
 #[derive(Debug, Clone)]
 pub struct Schema {
-    sqlite_type: String,
+    _sqlite_type: String,
     pub name: String,
-    tbl_name: String,
+    _tbl_name: String,
     pub root_page: i8,
-    sql_text: String,
+    _sql_text: String,
     pub sql: Sql,
 }
 impl Schema {
     pub fn deserialize(file: &mut File) -> Result<Self, io::Error> {
-        let contents = Cell::deserialize(file)?.record_body_formats;
+        let contents = BTreeLeafCell::deserialize(file)?.record_body_formats;
 
         if contents.len() != 5 {
             panic!("{contents:?}{}", contents.len())
@@ -32,11 +31,11 @@ impl Schema {
         let sql = Sql::deserialize(sql_text.as_str());
 
         Ok(Self {
-            sqlite_type: contents[0].to_string(),
+            _sqlite_type: contents[0].to_string(),
             name: contents[1].to_string(),
-            tbl_name: contents[2].to_string(),
+            _tbl_name: contents[2].to_string(),
             root_page,
-            sql_text,
+            _sql_text: sql_text,
             sql,
         })
     }
@@ -46,49 +45,27 @@ impl Schema {
 }
 #[derive(Debug)]
 pub struct Cells {
-    cells: Vec<Cell>,
+    cells: Vec<BTreeLeafCell>,
 }
 impl Cells {
-    pub fn new(cells: Vec<Cell>) -> Self {
+    pub fn new(cells: Vec<BTreeLeafCell>) -> Self {
         Self { cells }
     }
-    pub fn new_empty() -> Self {
-        Self { cells: Vec::new() }
-    }
-    fn filter_rows(&self) -> &Self {
-        todo!()
-    }
-    pub fn get_content(&self, position: usize) -> Vec<&RecordBodyFormat> {
-        self.cells
-            .iter()
-            .map(|cell| &cell.record_body_formats[position])
-            .collect()
-    }
-    pub fn get_contents(&self, positions: Vec<usize>) -> Vec<Vec<&RecordBodyFormat>> {
-        self.cells
-            .iter()
-            .map(|cell| {
-                positions
-                    .iter()
-                    .map(|pos| &cell.record_body_formats[*pos])
-                    .collect()
-            })
-            .collect()
-    }
+
     pub fn get_all(&self) -> Vec<Vec<&RecordBodyFormat>> {
         self.cells
             .iter()
-            .map(|cell| cell.record_body_formats.iter().map(|rbf| rbf).collect())
+            .map(|cell| cell.record_body_formats.iter().collect())
             .collect()
     }
 }
 #[derive(Debug)]
-pub struct Cell {
-    row_id: u64,
+pub struct BTreeLeafCell {
+    _row_id: u64,
     record_body_formats: Vec<RecordBodyFormat>,
 }
 
-impl Cell {
+impl BTreeLeafCell {
     pub fn deserialize(file: &mut File) -> Result<Self, io::Error> {
         let record_size = varint_decode_file(file)?.0;
         let row_id = varint_decode_file(file)?.0;
@@ -122,78 +99,13 @@ impl Cell {
             let mut buffer = vec![0; record.size()];
             file.read_exact(&mut buffer)?;
 
-            let record_body = RecordBodyFormat::deserialize(&record, &buffer);
+            let record_body = RecordBodyFormat::deserialize(record, &buffer);
             record_body_formats.push(record_body);
         }
 
         Ok(Self {
-            row_id,
+            _row_id: row_id,
             record_body_formats,
-        })
-    }
-}
-
-#[derive(Debug)]
-struct RecordHeader {
-    record_header_size: u64,
-    type_size: RecordFormat,
-    name_size: RecordFormat,
-    table_size: RecordFormat,
-    twos_complement_integer: RecordFormat,
-    sqlite_schema: RecordFormat,
-}
-impl RecordHeader {
-    pub fn deserialize(file: &mut File) -> Result<Self, io::Error> {
-        Ok(Self {
-            record_header_size: varint_decode_file(file)?.0,
-            type_size: RecordFormat::parse_header(varint_decode_file(file)?.0),
-            name_size: RecordFormat::parse_header(varint_decode_file(file)?.0),
-            table_size: RecordFormat::parse_header(varint_decode_file(file)?.0),
-            twos_complement_integer: RecordFormat::parse_header(varint_decode_file(file)?.0),
-            sqlite_schema: RecordFormat::parse_header(varint_decode_file(file)?.0),
-        })
-    }
-    fn body_size(&self) -> usize {
-        self.type_size.size() + self.name_size.size() + self.table_size.size() + 1
-    }
-}
-
-#[derive(Debug)]
-pub struct RecordBody {
-    sqlite_type: RecordBodyFormat,
-    sqlite_name: RecordBodyFormat,
-    pub sqlite_table_name: RecordBodyFormat,
-    pub root_page: u8,
-    sqlite_schema: RecordBodyFormat,
-}
-impl RecordBody {
-    fn deserialize(record_header: &RecordHeader, file: &mut File) -> Result<Self, io::Error> {
-        let mut buffer = vec![0; record_header.type_size.size()];
-        file.read_exact(&mut buffer)?;
-        let sqlite_type = RecordBodyFormat::deserialize(&record_header.type_size, &buffer);
-
-        let mut buffer = vec![0; record_header.name_size.size()];
-        file.read_exact(&mut buffer)?;
-        let sqlite_name = RecordBodyFormat::deserialize(&record_header.name_size, &buffer);
-
-        let mut buffer = vec![0; record_header.table_size.size()];
-        file.read_exact(&mut buffer)?;
-        let sqlite_table_name = RecordBodyFormat::deserialize(&record_header.table_size, &buffer);
-
-        let mut buffer = [0; 1];
-        file.read_exact(&mut buffer)?;
-        let root_page = buffer[0];
-
-        let mut buffer = vec![0; record_header.sqlite_schema.size()];
-        file.read_exact(&mut buffer)?;
-        let sqlite_schema = RecordBodyFormat::deserialize(&record_header.sqlite_schema, &buffer);
-
-        Ok(Self {
-            sqlite_type,
-            sqlite_name,
-            sqlite_table_name,
-            root_page,
-            sqlite_schema,
         })
     }
 }
@@ -288,9 +200,6 @@ impl RecordBodyFormat {
             RecordFormat::Int24 => {
                 Self::Int24(i32::from_be_bytes([bytes[0], bytes[1], bytes[2], 0]))
             }
-            RecordFormat::Int32 => {
-                Self::Int32(i32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
-            }
             RecordFormat::Int48 => Self::Int48(i64::from_be_bytes([
                 bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], 0, 0,
             ])),
@@ -313,7 +222,7 @@ impl RecordBodyFormat {
         }
     }
 
-    pub fn read_rows(rows: &Vec<Row>, bytes: &[u8]) -> Vec<(Row, Self)> {
+    pub fn _read_rows(rows: &Vec<Row>, bytes: &[u8]) -> Vec<(Row, Self)> {
         let mut i: usize = 0;
         let mut ret = Vec::new();
 

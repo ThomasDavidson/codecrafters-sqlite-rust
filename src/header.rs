@@ -6,8 +6,8 @@ use std::ops::Range;
 #[derive(Debug)]
 pub struct Header {
     pub page_size: u16,
-    file_format_write_version: u8,
-    file_format_read_version: u8,
+    _file_format_write_version: u8,
+    _file_format_read_version: u8,
     pub database_size: u32,
     first_freelist_trunk_page: u32,
     freelist_page_amount: u32,
@@ -24,8 +24,8 @@ impl Header {
 
         Ok(Self {
             page_size: u16::from_be_bytes([header[16], header[17]]),
-            file_format_write_version: u8::from_be(header[18]),
-            file_format_read_version: u8::from_be(header[19]),
+            _file_format_write_version: u8::from_be(header[18]),
+            _file_format_read_version: u8::from_be(header[19]),
             database_size: u32::from_be_bytes(header[28..32].try_into().unwrap()),
             first_freelist_trunk_page: u32::from_be_bytes(header[32..36].try_into().unwrap()),
             freelist_page_amount: u32::from_be_bytes(header[36..40].try_into().unwrap()),

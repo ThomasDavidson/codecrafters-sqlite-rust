@@ -7,12 +7,11 @@ use std::collections::HashMap;
 mod b_tree;
 use b_tree::BTreeHeader;
 mod cell;
-use cell::{Cell, Cells, Schema};
+use cell::{Cells, Schema};
 mod sql;
 
-use sql::{Row, Sql, SqlKeyword, SqlToken};
+use sql::Sql;
 
-use crate::b_tree::BTreeCellType;
 use anyhow::{Result, bail};
 use std::fs::File;
 use std::io;
@@ -37,7 +36,7 @@ impl Sqlite {
             .pointers
             .iter()
             .map(|pointer| {
-                file.seek(SeekFrom::Start(*pointer as u64))?;
+                file.seek(SeekFrom::Start(*pointer))?;
                 Schema::deserialize(file)
             })
             .collect::<Result<Vec<Schema>, io::Error>>()?;
@@ -75,14 +74,12 @@ impl Sqlite {
             root_lookup,
         })
     }
-    fn get_rows(&self, table: &str) -> Result<Vec<Row>> {
-        self.get_schema(table)?.sql.get_rows()
-    }
+
     fn get_schema(&self, table: &str) -> Result<&Schema> {
         let Some(schema) = self.schema.1.iter().find(|schema| schema.name == table) else {
             bail!("Schema not found {table}")
         };
-        Ok(&schema)
+        Ok(schema)
     }
     fn get_cells(&self, root: i8, file: &mut File) -> std::result::Result<Cells, io::Error> {
         let index = self.root_lookup.get(&root).unwrap();

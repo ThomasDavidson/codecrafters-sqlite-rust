@@ -52,7 +52,7 @@ impl Sql {
     }
 
     pub fn execute(&self, sqlite: &Sqlite, file: &mut File) -> Result<(), Error> {
-        let mut cells: Option<Cells> = None;
+        let mut _cells: Option<Cells> = None;
         let mut output: Vec<Vec<&RecordBodyFormat>> = Vec::new();
         let mut table_schema: Option<&Schema> = None;
 
@@ -74,8 +74,8 @@ impl Sql {
                     let Ok(schema_cells) = sqlite.get_cells(schema.root_page, file) else {
                         bail!("")
                     };
-                    cells = Some(schema_cells);
-                    output = cells.as_ref().unwrap().get_all();
+                    _cells = Some(schema_cells);
+                    output = _cells.as_ref().unwrap().get_all();
                 }
                 SqlToken::Literal {
                     sql_keyword: SqlKeyword::Select,
@@ -119,21 +119,18 @@ impl Sql {
                         bail!("Row not found")
                     };
 
-                    output = output
-                        .into_iter()
-                        .filter(|cell| match condition[1].as_str() {
-                            "=" => cell[select_row].as_str() == condition[2],
-                            "!=" => cell[select_row].as_str() != condition[2],
-                            _ => panic!("Not implemented"),
-                        })
-                        .collect();
+                    output.retain(|cell| match condition[1].as_str() {
+                        "=" => cell[select_row].as_str() == condition[2],
+                        "!=" => cell[select_row].as_str() != condition[2],
+                        _ => panic!("Not implemented"),
+                    });
                 }
                 _ => bail!("Not implemented"),
             }
         }
         eprintln!("{output:?}");
 
-        for (i, content) in output.iter().enumerate() {
+        for content in &output {
             for j in 0..output[0].len() {
                 print!("{}", content[j]);
 
@@ -165,11 +162,6 @@ pub enum SqlToken {
     Table {
         name: String,
         rows: Vec<Row>,
-    },
-    Row {
-        name: String,
-        sql_type: SqlType,
-        sql_keywords: Vec<SqlKeyword>,
     },
 }
 impl SqlToken {
@@ -256,17 +248,11 @@ impl SqlToken {
     }
 }
 
-#[derive(Debug)]
-pub struct SqlTable {
-    sql_type: SqlKeyword,
-    rows: Vec<Row>,
-}
-
 #[derive(Debug, Clone)]
 pub struct Row {
     pub name: String,
-    pub sql_type: SqlType,
-    sql_keywords: Vec<SqlKeyword>,
+    _sql_type: SqlType,
+    _sql_keywords: Vec<SqlKeyword>,
 }
 impl Row {
     fn parse(str: &str) -> Self {
@@ -286,8 +272,8 @@ impl Row {
 
         Self {
             name,
-            sql_keywords,
-            sql_type,
+            _sql_keywords: sql_keywords,
+            _sql_type: sql_type,
         }
     }
 }
@@ -296,7 +282,7 @@ fn get_rows_pos(rows: &[Row], select_row: &str) -> Option<usize> {
     Some(
         rows.iter()
             .enumerate()
-            .find(|(i, row)| row.name == select_row)?
+            .find(|(_i, row)| row.name == select_row)?
             .0,
     )
 }

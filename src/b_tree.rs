@@ -1,4 +1,4 @@
-use crate::cell::{Cell, Cells};
+use crate::cell::{BTreeLeafCell, Cells};
 use anyhow::bail;
 use std::fs::File;
 use std::io;
@@ -31,7 +31,7 @@ pub struct BTreeHeader {
     _cell_content_start: u32,
     _fragmented_free_bytes: u8,
     pub cell_pointer: CellPointer,
-    right_most_pointer: Option<u32>,
+    _right_most_pointer: Option<u32>,
 }
 
 impl BTreeHeader {
@@ -43,7 +43,7 @@ impl BTreeHeader {
         let right_most_pointer = if flag == BTreeCellType::TableInterior {
             let mut buffer = [0; 4];
             file.read_exact(&mut buffer)?;
-            Some(u32::from_be_bytes(buffer.try_into().unwrap()))
+            Some(u32::from_be_bytes(buffer))
         } else {
             None
         };
@@ -61,7 +61,7 @@ impl BTreeHeader {
             },
             _fragmented_free_bytes: b_tree_header[7],
             cell_pointer,
-            right_most_pointer,
+            _right_most_pointer: right_most_pointer,
         })
     }
     pub fn deserialize_cells(&self, file: &mut File) -> Result<Cells, io::Error> {
@@ -72,7 +72,7 @@ impl BTreeHeader {
         let mut cells = Vec::new();
         for cell_offset in &self.cell_pointer.pointers {
             file.seek(SeekFrom::Start(*cell_offset))?;
-            let cell = Cell::deserialize(file)?;
+            let cell = BTreeLeafCell::deserialize(file)?;
 
             cells.push(cell);
         }
