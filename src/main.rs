@@ -9,7 +9,7 @@ use record::Schema;
 mod sql;
 use sql::Sql;
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use std::fs::File;
 use std::io;
 use std::io::SeekFrom;
@@ -24,7 +24,6 @@ struct Sqlite {
 impl Sqlite {
     fn deserialize(file: &mut File) -> Result<Self, io::Error> {
         let header = Header::deserialize(file)?;
-        eprintln!("{header:#?}");
 
         let schema_header = BTreeHeader::deserialize(file, 0)?;
 
@@ -60,11 +59,11 @@ impl Sqlite {
             b_trees_contents,
         })
     }
-    fn get_b_tree(&self, file: &mut File, root: i8) -> Result<(BTreeHeader, Vec<BTreeCell>)> {
-        if self.header.freelist_range().contains(&(root as usize)) {
-            bail!("Freelist page");
+    fn get_b_tree(&self, file: &mut File, root: usize) -> Result<(BTreeHeader, Vec<BTreeCell>)> {
+        if self.header.freelist_range().contains(&(root)) {
+            bail!("Freelist page: {root}");
         }
-        let page_offset = self.header.page_size as u64 * root as u64;
+        let page_offset = self.header.page_size as u64 * (root - 1) as u64;
 
         file.seek(SeekFrom::Start(page_offset))?;
 
@@ -83,22 +82,26 @@ impl Sqlite {
         };
         Ok(schema)
     }
-    fn get_cells(&self, root: i8, file: &mut File) -> Result<Cells, io::Error> {
-        self.b_trees_contents[(root - 2) as usize]
-            .deserialize_table_leaf_cells(&self.b_trees_contents, file)
-    }
 
-    fn read_cells_from_file(&self, root: i8, file: &mut File) -> Result<Cells> {
+    fn read_cells_from_file(&self, file: &mut File, root: usize) -> Result<Cells> {
         let mut cells = Cells::new(Vec::new());
+
+        if self.header.freelist_range().contains(&(root)) {
+            return Ok(cells);
+        }
 
         for cell in self.get_b_tree(file, root)?.1 {
             match cell {
                 BTreeCell::TableLeaf(table_leaf_cell) => cells.cells.push(table_leaf_cell),
-                _ => todo!(),
+                BTreeCell::InteriorTable(interior_table) => {
+                    let mut new_cells =
+                        self.read_cells_from_file(file, interior_table.left_child_page as usize)?;
+                    cells.cells.append(&mut new_cells.cells)
+                }
             }
         }
 
-        todo!()
+        Ok(cells)
     }
 }
 

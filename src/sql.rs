@@ -1,12 +1,12 @@
 use crate::Sqlite;
+use crate::b_tree::Cells;
 use crate::record::{RecordBodyFormat, Schema};
-use anyhow::{bail, Error, Result};
+use anyhow::{Error, Result, bail};
 use regex::Regex;
 use std::cmp::PartialEq;
 use std::collections::VecDeque;
 use std::fs::File;
 use std::rc::Rc;
-use crate::b_tree::Cells;
 
 #[derive(Debug, Clone)]
 pub struct Sql {
@@ -71,9 +71,14 @@ impl Sql {
                 } => {
                     let schema = sqlite.get_schema(table)?;
                     table_schema = Some(schema);
-                    let Ok(mut schema_cells) = sqlite.get_cells(schema.root_page, file) else {
-                        bail!("")
-                    };
+
+                    let mut schema_cells =
+                        sqlite.read_cells_from_file(file, schema.root_page as usize)?;
+                    // let Ok(mut schema_cells) =
+                    //     sqlite.read_cells_from_file(file, schema.root_page as usize)
+                    // else {
+                    //     bail!("Schema Error")
+                    // };
 
                     let rows = schema.sql.get_rows()?;
                     if let Some(id_pos) = get_rows_pos(&rows, "id") {
