@@ -1,5 +1,6 @@
 use crate::record::{RecordBodyFormat, RecordFormat, varint_decode_file};
 use anyhow::bail;
+use std::collections::HashMap;
 use std::fs::File;
 use std::io;
 use std::io::SeekFrom;
@@ -61,7 +62,7 @@ impl BTreeHeader {
             },
             _fragmented_free_bytes: b_tree_header[7],
             cell_pointer,
-            right_most_pointer: right_most_pointer,
+            right_most_pointer,
         })
     }
 
@@ -119,10 +120,10 @@ impl Cells {
         Self { cells }
     }
 
-    pub fn get_all(&self) -> Vec<Vec<&RecordBodyFormat>> {
+    pub fn get_all(&self) -> Vec<HashMap<usize, &RecordBodyFormat>> {
         self.cells
             .iter()
-            .map(|cell| cell.record_body_formats.iter().collect())
+            .map(|cell| cell.record_body_formats.iter().enumerate().collect())
             .collect()
     }
     pub fn set_id_row(&mut self, row: usize) {
@@ -219,7 +220,6 @@ impl BTreeLeafCell {
             let record_format = RecordFormat::parse_header(record_size);
             record_formats.push(record_format)
         }
-        let read_header = read_total;
 
         let mut record_body_formats: Vec<RecordBodyFormat> = Vec::new();
 
@@ -227,9 +227,7 @@ impl BTreeLeafCell {
             let size = record.size();
             read_total += size;
             if read_total > record_size as usize {
-                eprintln!("Header: {read_header}/{header_size}");
-                eprintln!("Total: {record_size} / {read_total}");
-                panic!("");
+                break;
             }
             let mut buffer = vec![0; record.size()];
             file.read_exact(&mut buffer)?;

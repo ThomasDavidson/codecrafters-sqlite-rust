@@ -60,9 +60,6 @@ impl Sqlite {
         })
     }
     fn get_b_tree(&self, file: &mut File, root: usize) -> Result<(BTreeHeader, Vec<BTreeCell>)> {
-        if self.header.freelist_range().contains(&(root)) {
-            bail!("Freelist page: {root}");
-        }
         let page_offset = self.header.page_size as u64 * (root - 1) as u64;
 
         file.seek(SeekFrom::Start(page_offset))?;
@@ -78,7 +75,7 @@ impl Sqlite {
 
     fn get_schema(&self, table: &str) -> Result<&Schema> {
         let Some(schema) = self.schema.1.iter().find(|schema| schema.name == table) else {
-            bail!("Schema not found {table}")
+            bail!("Schema not found {table:?}\n{:?}", self.schema.1)
         };
         Ok(schema)
     }
@@ -86,9 +83,6 @@ impl Sqlite {
     fn read_cells_from_file(&self, file: &mut File, root: usize) -> Result<Cells> {
         let mut cells = Cells::new(Vec::new());
 
-        if self.header.freelist_range().contains(&(root)) {
-            return Ok(cells);
-        }
         let (header, new_cells) = self.get_b_tree(file, root)?;
 
         if let Some(right_leaf) = header.right_most_pointer {

@@ -4,7 +4,7 @@ use crate::record::{RecordBodyFormat, Schema};
 use anyhow::{Error, Result, bail};
 use regex::Regex;
 use std::cmp::PartialEq;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::rc::Rc;
 
@@ -15,7 +15,6 @@ pub struct Sql {
 
 impl Sql {
     pub fn deserialize(text: &str) -> Self {
-        // eprintln!("{text}");
         let strip_string = text.chars().filter(|c| !c.is_control()).collect::<String>();
         let text = strip_string.as_str();
 
@@ -54,13 +53,15 @@ impl Sql {
 
     pub fn execute(&self, sqlite: &Sqlite, file: &mut File) -> Result<(), Error> {
         let mut cells: Option<Cells>;
-        let mut output: Vec<Vec<&RecordBodyFormat>> = Vec::new();
+        let mut output: Vec<HashMap<usize, &RecordBodyFormat>> = Vec::new();
         let mut table_schema: Option<&Schema> = None;
+        let mut output_select: Vec<usize> = Vec::new();
+        let mut output_count: bool = false;
 
         let order: Vec<usize> = match (self.sql_tokens[0].keyword(), self.sql_tokens.len()) {
             (SqlKeyword::Select, 2) => [1, 0].to_vec(),
             (SqlKeyword::Select, 3) => [1, 2, 0].to_vec(),
-            _ => bail!("Not implemented"),
+            _ => bail!("Not implemented: {self:?}"),
         };
 
         for i in order {
@@ -82,19 +83,31 @@ impl Sql {
 
                     cells = Some(schema_cells);
                     output = cells.as_ref().unwrap().get_all();
-                    for output in &output {
-                        eprintln!("{:?}", output);
-                    }
                 }
                 SqlToken::Literal {
                     sql_keyword: SqlKeyword::Select,
-                    string: select_rows,
+                    string: select_row,
+                } => {
+                    let Some(schema) = table_schema else { panic!() };
+                    let rows = schema.sql.get_rows()?;
+
+                    let Some(find) = get_rows_pos(&rows, select_row) else {
+                        eprintln!("{schema:#?}");
+                        eprintln!("{rows:#?}");
+                        bail!("Row does not exist {select_row:?}");
+                    };
+
+                    output_select = vec![find];
+                }
+                SqlToken::Array {
+                    sql_keyword: SqlKeyword::Select,
+                    strings: select_rows,
                 } => {
                     let Some(schema) = table_schema else { panic!() };
                     let rows = schema.sql.get_rows()?;
                     let mut positions: Vec<usize> = Vec::new();
 
-                    for select_row in select_rows.split(", ") {
+                    for select_row in select_rows {
                         let Some(find) = get_rows_pos(&rows, select_row) else {
                             eprintln!("{schema:#?}");
                             eprintln!("{rows:#?}");
@@ -103,16 +116,7 @@ impl Sql {
 
                         positions.push(find)
                     }
-                    output = output
-                        .into_iter()
-                        .map(|cell| {
-                            cell.into_iter()
-                                .enumerate()
-                                .filter(|(i, _)| positions.contains(i))
-                                .map(|(_, rbf)| rbf)
-                                .collect()
-                        })
-                        .collect();
+                    output_select = positions;
                 }
                 SqlToken::Array {
                     sql_keyword: SqlKeyword::Where,
@@ -129,7 +133,7 @@ impl Sql {
                     };
 
                     output.retain(|cell| {
-                        let Ok(cond): Result<&str> = cell[select_row].as_str() else {
+                        let Ok(cond): Result<&str> = cell.get(&select_row).unwrap().as_str() else {
                             return false;
                         };
 
@@ -140,18 +144,44 @@ impl Sql {
                         }
                     });
                 }
-                _ => bail!("Not implemented"),
+                SqlToken::Complex {
+                    sql_keyword: SqlKeyword::Select,
+                    inner,
+                } if *inner
+                    == Rc::from(SqlToken::Literal {
+                        sql_keyword: SqlKeyword::Count,
+                        string: "*".to_string(),
+                    }) =>
+                {
+                    output_count = true
+                }
+                _ => bail!("Not implemented: {:?}", &self.sql_tokens[i]),
             }
         }
 
-        for content in &output {
-            for j in 0..output[0].len() {
-                print!("{}", content[j]);
+        if output_count {
+            println!("{}", output.len());
+            return Ok(());
+        };
 
-                if j + 1 != content.len() {
+        for content in &output {
+            let output_select: Vec<usize> = if output_select.is_empty() {
+                content.keys().cloned().collect()
+            } else {
+                output_select.clone()
+            };
+
+            let len = output_select.len();
+            for (i, k) in output_select.iter().enumerate() {
+                let out = content.get(k).unwrap();
+
+                print!("{out}");
+
+                if i + 1 != len {
                     print!("|")
                 }
             }
+
             println!()
         }
 
@@ -159,7 +189,7 @@ impl Sql {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum SqlToken {
     Literal {
         sql_keyword: SqlKeyword,
@@ -194,11 +224,22 @@ impl SqlToken {
         let primary = SqlKeyword::parse(text);
 
         let text2 = iter.pop_front()?;
-
         let secondary_keyword = SqlKeyword::parse(text2);
 
-        let new = match (primary, text, secondary_keyword, text2) {
-            (Some(SqlKeyword::Table), _, None, string) => {
+        let regex = Regex::new(r#""(.*)"|'(.*)'|([\w!=*]+)"#).unwrap();
+        let text2_tokens: Vec<&str> = regex
+            .captures_iter(text2)
+            .map(|c| c.extract())
+            .map(|(_, [capture])| capture)
+            .collect();
+        let text2_tokens_count = text2_tokens.len();
+
+        let new = match (primary, text, secondary_keyword, text2, text2_tokens_count) {
+            (Some(sql_keyword), _, None, string, 1) => Self::Literal {
+                sql_keyword,
+                string: string.to_string(),
+            },
+            (Some(SqlKeyword::Table), _, None, string, ..) => {
                 let regex = Regex::new(r"([\w ]+)").unwrap();
 
                 let (name, last) = string.split_once("(").unwrap();
@@ -213,22 +254,7 @@ impl SqlToken {
                     rows,
                 }
             }
-            (Some(SqlKeyword::Where), _, None, string) => Self::Array {
-                sql_keyword: SqlKeyword::Where,
-                strings: {
-                    let regex = Regex::new(r#""(.*)"|'(.*)'|([\w!=]+)"#).unwrap();
-                    let mut strings: Vec<String> = Vec::new();
-                    for (_, [capture]) in regex.captures_iter(string).map(|c| c.extract()) {
-                        strings.push(capture.to_string())
-                    }
-                    strings
-                },
-            },
-            (Some(sql_keyword), _, None, string) => Self::Literal {
-                sql_keyword,
-                string: string.to_string(),
-            },
-            (Some(sql_keyword), _, Some(_), _) => {
+            (Some(sql_keyword), _, Some(_), _, _) => {
                 iter.push_front(text2);
 
                 Self::Complex {
@@ -236,7 +262,20 @@ impl SqlToken {
                     inner: Rc::new(Self::parse(iter)?),
                 }
             }
-            _ => return None,
+            (Some(sql_keyword), ..) => {
+                if SqlKeyword::parse(text2_tokens[0]).is_some() {
+                    Self::Complex {
+                        sql_keyword,
+                        inner: Rc::new(Self::parse(&mut text2_tokens.clone().into())?),
+                    }
+                } else {
+                    Self::Array {
+                        sql_keyword,
+                        strings: text2_tokens.iter().map(|s| s.to_string()).collect(),
+                    }
+                }
+            }
+            _ => panic!(),
         };
 
         Some(new)
@@ -246,7 +285,7 @@ impl SqlToken {
             Self::Literal { sql_keyword, .. } => sql_keyword.clone(),
             Self::Complex { sql_keyword, .. } => sql_keyword.clone(),
             Self::Table { .. } => SqlKeyword::Table,
-            _ => panic!(),
+            Self::Array { sql_keyword, .. } => sql_keyword.clone(),
         }
     }
     fn rows(&self) -> Result<Vec<Row>> {
@@ -266,7 +305,7 @@ impl SqlToken {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Row {
     pub name: String,
     _sql_type: SqlType,
@@ -305,7 +344,7 @@ fn get_rows_pos(rows: &[Row], select_row: &str) -> Option<usize> {
     Some(pos)
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum SqlType {
     None,
     Text,
@@ -335,6 +374,7 @@ pub enum SqlKeyword {
     From,
     Not,
     Null,
+    Count,
 }
 impl SqlKeyword {
     fn parse(str: &str) -> Option<Self> {
@@ -351,6 +391,7 @@ impl SqlKeyword {
             "from" => Self::From,
             "not" => Self::Not,
             "null" => Self::Null,
+            "count" => Self::Count,
             _ => return None,
         })
     }
