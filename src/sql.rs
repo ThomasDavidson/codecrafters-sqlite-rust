@@ -1,11 +1,12 @@
 use crate::Sqlite;
-use crate::cell::{Cells, RecordBodyFormat, Schema};
-use anyhow::{Error, Result, bail};
+use crate::record::{RecordBodyFormat, Schema};
+use anyhow::{bail, Error, Result};
 use regex::Regex;
 use std::cmp::PartialEq;
 use std::collections::VecDeque;
 use std::fs::File;
 use std::rc::Rc;
+use crate::b_tree::Cells;
 
 #[derive(Debug, Clone)]
 pub struct Sql {

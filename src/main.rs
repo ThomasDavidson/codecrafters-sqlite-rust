@@ -3,13 +3,13 @@
 mod header;
 use header::Header;
 mod b_tree;
-use b_tree::BTreeHeader;
-mod cell;
-use cell::{BTreeCell, Cells, Schema};
+use b_tree::{BTreeCell, BTreeHeader, Cells};
+mod record;
+use record::Schema;
 mod sql;
 use sql::Sql;
 
-use anyhow::{Result, bail};
+use anyhow::{bail, Result};
 use std::fs::File;
 use std::io;
 use std::io::SeekFrom;

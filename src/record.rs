@@ -1,9 +1,8 @@
-use crate::b_tree::{BTreeCellType, BTreeHeader};
+use crate::b_tree::BTreeLeafCell;
 use crate::sql::Sql;
 use anyhow::bail;
 use std::fmt::Formatter;
 use std::fs::File;
-use std::io::SeekFrom;
 use std::io::prelude::*;
 use std::ops::Rem;
 use std::{fmt, io};
@@ -46,144 +45,9 @@ impl Schema {
         self.name.starts_with("sqlite_")
     }
 }
-#[derive(Debug)]
-pub struct Cells {
-    pub cells: Vec<BTreeLeafCell>,
-}
-impl Cells {
-    pub fn new(cells: Vec<BTreeLeafCell>) -> Self {
-        Self { cells }
-    }
-
-    pub fn get_all(&self) -> Vec<Vec<&RecordBodyFormat>> {
-        self.cells
-            .iter()
-            .map(|cell| cell.record_body_formats.iter().collect())
-            .collect()
-    }
-    pub fn set_id_row(&mut self, row: usize) {
-        for cell in self.cells.iter_mut() {
-            cell.set_id(row)
-        }
-    }
-}
 
 #[derive(Debug)]
-pub enum BTreeCell {
-    InteriorTable(InteriorTableCell),
-    TableLeaf(BTreeLeafCell),
-}
-impl BTreeCell {
-    pub fn deserialize(
-        file: &mut File,
-        btree_cell_type: &BTreeCellType,
-    ) -> Result<Self, io::Error> {
-        Ok(match btree_cell_type {
-            BTreeCellType::TableInterior => {
-                Self::InteriorTable(InteriorTableCell::deserialize(file)?)
-            }
-            BTreeCellType::TableLeaf => Self::TableLeaf(BTreeLeafCell::deserialize(file)?),
-            _ => todo!(),
-        })
-    }
-    pub fn deserialize_cells(
-        file: &mut File,
-        btree_header: &BTreeHeader,
-    ) -> Result<Vec<Self>, io::Error> {
-        let mut b_tree_cells = Vec::new();
-
-        for cell_offset in btree_header.cell_pointers() {
-            file.seek(SeekFrom::Start(*cell_offset))?;
-            let cell = BTreeCell::deserialize(file, &btree_header.flag)?;
-            b_tree_cells.push(cell);
-        }
-
-        Ok(b_tree_cells)
-    }
-}
-
-#[derive(Debug)]
-pub struct InteriorTableCell {
-    _row_id: u64,
-    pub left_child_page: u32,
-}
-impl InteriorTableCell {
-    pub fn deserialize(file: &mut File) -> Result<Self, io::Error> {
-        let mut buffer = [0; 4];
-        file.read_exact(&mut buffer)?;
-        let left_child_page = u32::from_be_bytes(buffer);
-
-        let _row_id = varint_decode_file(file)?.0;
-
-        Ok(Self {
-            _row_id,
-            left_child_page,
-        })
-    }
-}
-
-#[derive(Debug)]
-pub struct BTreeLeafCell {
-    row_id: u64,
-    record_body_formats: Vec<RecordBodyFormat>,
-}
-
-impl BTreeLeafCell {
-    pub fn deserialize(file: &mut File) -> Result<Self, io::Error> {
-        let record_size = varint_decode_file(file)?.0;
-
-        let mut buffer = vec![0; record_size as usize];
-        file.read_exact(&mut buffer)?;
-
-        file.seek(SeekFrom::Current(-(record_size as i64)))?;
-
-        let row_id = varint_decode_file(file)?.0;
-
-        let (header_size, len) = varint_decode_file(file)?;
-
-        let mut record_formats: Vec<RecordFormat> = Vec::new();
-
-        let mut read_total = len;
-
-        while header_size as usize > read_total {
-            let (record_size, len) = varint_decode_file(file)?;
-            read_total += len;
-
-            let record_format = RecordFormat::parse_header(record_size);
-            record_formats.push(record_format)
-        }
-        let read_header = read_total;
-
-        let mut record_body_formats: Vec<RecordBodyFormat> = Vec::new();
-
-        for record in &record_formats {
-            let size = record.size();
-            read_total += size;
-            if read_total > record_size as usize {
-                eprintln!("Header: {read_header}/{header_size}");
-                eprintln!("Total: {record_size} / {read_total}");
-                panic!("");
-            }
-            let mut buffer = vec![0; record.size()];
-            file.read_exact(&mut buffer)?;
-
-            let record_body = RecordBodyFormat::deserialize(record, &buffer);
-            record_body_formats.push(record_body);
-        }
-
-        Ok(Self {
-            row_id,
-            record_body_formats,
-        })
-    }
-
-    fn set_id(&mut self, row: usize) {
-        self.record_body_formats[row] = RecordBodyFormat::Int64(self.row_id as i64);
-    }
-}
-
-#[derive(Debug)]
-enum RecordFormat {
+pub(crate) enum RecordFormat {
     Null,
     Int8,
     Int16,
@@ -199,7 +63,7 @@ enum RecordFormat {
     Internal,
 }
 impl RecordFormat {
-    fn parse_header(byte: u64) -> Self {
+    pub(crate) fn parse_header(byte: u64) -> Self {
         match byte {
             0 => Self::Null,
             1 => Self::Int8,
@@ -217,7 +81,7 @@ impl RecordFormat {
             b => panic!("{b}"),
         }
     }
-    fn size(&self) -> usize {
+    pub(crate) fn size(&self) -> usize {
         match self {
             Self::Null => 0,
             Self::Int8 => 1,
@@ -252,7 +116,7 @@ pub enum RecordBodyFormat {
     Null,
 }
 impl RecordBodyFormat {
-    fn deserialize(record_header_format: &RecordFormat, bytes: &[u8]) -> Self {
+    pub(crate) fn deserialize(record_header_format: &RecordFormat, bytes: &[u8]) -> Self {
         match record_header_format {
             RecordFormat::String(size) => Self::String(
                 bytes[0..(*size as usize)]
