@@ -89,8 +89,14 @@ impl Sqlite {
         if self.header.freelist_range().contains(&(root)) {
             return Ok(cells);
         }
+        let (header, new_cells) = self.get_b_tree(file, root)?;
 
-        for cell in self.get_b_tree(file, root)?.1 {
+        if let Some(right_leaf) = header.right_most_pointer {
+            let mut new_cells = self.read_cells_from_file(file, right_leaf as usize)?;
+            cells.cells.append(&mut new_cells.cells)
+        }
+
+        for cell in new_cells {
             match cell {
                 BTreeCell::TableLeaf(table_leaf_cell) => cells.cells.push(table_leaf_cell),
                 BTreeCell::InteriorTable(interior_table) => {

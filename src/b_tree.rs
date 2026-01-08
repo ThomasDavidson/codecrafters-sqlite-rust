@@ -31,7 +31,7 @@ pub struct BTreeHeader {
     _cell_content_start: u32,
     _fragmented_free_bytes: u8,
     pub cell_pointer: CellPointer,
-    _right_most_pointer: Option<u32>,
+    pub right_most_pointer: Option<u32>,
 }
 
 impl BTreeHeader {
@@ -61,7 +61,7 @@ impl BTreeHeader {
             },
             _fragmented_free_bytes: b_tree_header[7],
             cell_pointer,
-            _right_most_pointer: right_most_pointer,
+            right_most_pointer: right_most_pointer,
         })
     }
 
@@ -191,7 +191,8 @@ impl InteriorTableCell {
 #[derive(Debug)]
 pub struct BTreeLeafCell {
     row_id: u64,
-    pub(crate) record_body_formats: Vec<RecordBodyFormat>,
+    pub record_body_formats: Vec<RecordBodyFormat>,
+    _overflow_page: Option<u32>,
 }
 
 impl BTreeLeafCell {
@@ -236,10 +237,21 @@ impl BTreeLeafCell {
             let record_body = RecordBodyFormat::deserialize(record, &buffer);
             record_body_formats.push(record_body);
         }
+        let overflow_page = if read_total < record_size as usize {
+            let mut buffer = [0; 4];
+            file.read_exact(&mut buffer)?;
+            let overflow_page = u32::from_be_bytes(buffer);
+            eprintln!("{overflow_page}");
+
+            Some(overflow_page)
+        } else {
+            None
+        };
 
         Ok(Self {
             row_id,
             record_body_formats,
+            _overflow_page: overflow_page,
         })
     }
 

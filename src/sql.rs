@@ -74,11 +74,6 @@ impl Sql {
 
                     let mut schema_cells =
                         sqlite.read_cells_from_file(file, schema.root_page as usize)?;
-                    // let Ok(mut schema_cells) =
-                    //     sqlite.read_cells_from_file(file, schema.root_page as usize)
-                    // else {
-                    //     bail!("Schema Error")
-                    // };
 
                     let rows = schema.sql.get_rows()?;
                     if let Some(id_pos) = get_rows_pos(&rows, "id") {
@@ -87,6 +82,9 @@ impl Sql {
 
                     cells = Some(schema_cells);
                     output = cells.as_ref().unwrap().get_all();
+                    for output in &output {
+                        eprintln!("{:?}", output);
+                    }
                 }
                 SqlToken::Literal {
                     sql_keyword: SqlKeyword::Select,
