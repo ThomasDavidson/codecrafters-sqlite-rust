@@ -1,6 +1,9 @@
-use crate::sql::{Row, Sql};
+use crate::b_tree::{BTreeCellType, BTreeHeader};
+use crate::sql::Sql;
+use anyhow::bail;
 use std::fmt::Formatter;
 use std::fs::File;
+use std::io::SeekFrom;
 use std::io::prelude::*;
 use std::ops::Rem;
 use std::{fmt, io};
@@ -45,7 +48,7 @@ impl Schema {
 }
 #[derive(Debug)]
 pub struct Cells {
-    cells: Vec<BTreeLeafCell>,
+    pub cells: Vec<BTreeLeafCell>,
 }
 impl Cells {
     pub fn new(cells: Vec<BTreeLeafCell>) -> Self {
@@ -58,16 +61,82 @@ impl Cells {
             .map(|cell| cell.record_body_formats.iter().collect())
             .collect()
     }
+    pub fn set_id_row(&mut self, row: usize) {
+        for cell in self.cells.iter_mut() {
+            cell.set_id(row)
+        }
+    }
 }
+
+#[derive(Debug)]
+pub enum BTreeCell {
+    InteriorTable(InteriorTableCell),
+    TableLeaf(BTreeLeafCell),
+}
+impl BTreeCell {
+    pub fn deserialize(
+        file: &mut File,
+        btree_cell_type: &BTreeCellType,
+    ) -> Result<Self, io::Error> {
+        Ok(match btree_cell_type {
+            BTreeCellType::TableInterior => {
+                Self::InteriorTable(InteriorTableCell::deserialize(file)?)
+            }
+            BTreeCellType::TableLeaf => Self::TableLeaf(BTreeLeafCell::deserialize(file)?),
+            _ => todo!(),
+        })
+    }
+    pub fn deserialize_cells(
+        file: &mut File,
+        btree_header: &BTreeHeader,
+    ) -> Result<Vec<Self>, io::Error> {
+        let mut b_tree_cells = Vec::new();
+
+        for cell_offset in btree_header.cell_pointers() {
+            file.seek(SeekFrom::Start(*cell_offset))?;
+            let cell = BTreeCell::deserialize(file, &btree_header.flag)?;
+            b_tree_cells.push(cell);
+        }
+
+        Ok(b_tree_cells)
+    }
+}
+
+#[derive(Debug)]
+pub struct InteriorTableCell {
+    _row_id: u64,
+    pub left_child_page: u32,
+}
+impl InteriorTableCell {
+    pub fn deserialize(file: &mut File) -> Result<Self, io::Error> {
+        let mut buffer = [0; 4];
+        file.read_exact(&mut buffer)?;
+        let left_child_page = u32::from_be_bytes(buffer);
+
+        let _row_id = varint_decode_file(file)?.0;
+
+        Ok(Self {
+            _row_id,
+            left_child_page,
+        })
+    }
+}
+
 #[derive(Debug)]
 pub struct BTreeLeafCell {
-    _row_id: u64,
+    row_id: u64,
     record_body_formats: Vec<RecordBodyFormat>,
 }
 
 impl BTreeLeafCell {
     pub fn deserialize(file: &mut File) -> Result<Self, io::Error> {
         let record_size = varint_decode_file(file)?.0;
+
+        let mut buffer = vec![0; record_size as usize];
+        file.read_exact(&mut buffer)?;
+
+        file.seek(SeekFrom::Current(-(record_size as i64)))?;
+
         let row_id = varint_decode_file(file)?.0;
 
         let (header_size, len) = varint_decode_file(file)?;
@@ -92,7 +161,6 @@ impl BTreeLeafCell {
             read_total += size;
             if read_total > record_size as usize {
                 eprintln!("Header: {read_header}/{header_size}");
-                eprintln!("Formats: {record_formats:?}");
                 eprintln!("Total: {record_size} / {read_total}");
                 panic!("");
             }
@@ -104,9 +172,13 @@ impl BTreeLeafCell {
         }
 
         Ok(Self {
-            _row_id: row_id,
+            row_id,
             record_body_formats,
         })
+    }
+
+    fn set_id(&mut self, row: usize) {
+        self.record_body_formats[row] = RecordBodyFormat::Int64(self.row_id as i64);
     }
 }
 
@@ -188,10 +260,7 @@ impl RecordBodyFormat {
                     .map(|b| *b as char)
                     .collect::<String>(),
             ),
-            RecordFormat::Blob(size) => {
-                eprintln!("Blob: {size}: {:?}", bytes);
-                Self::Blob(bytes[0..(*size as usize)].to_vec())
-            }
+            RecordFormat::Blob(size) => Self::Blob(bytes[0..(*size as usize)].to_vec()),
             RecordFormat::Int32 => {
                 Self::Int32(i32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
             }
@@ -215,32 +284,11 @@ impl RecordBodyFormat {
             RecordFormat::Internal => panic!("{record_header_format:?}"),
         }
     }
-    pub fn as_str(&self) -> &str {
+    pub fn as_str(&self) -> anyhow::Result<&str> {
         match self {
-            Self::String(str) => str,
-            _ => panic!("{self:?}"),
+            Self::String(str) => Ok(str),
+            _ => bail!("Not string"),
         }
-    }
-
-    pub fn _read_rows(rows: &Vec<Row>, bytes: &[u8]) -> Vec<(Row, Self)> {
-        let mut i: usize = 0;
-        let mut ret = Vec::new();
-
-        let mut record_formats: Vec<RecordFormat> = Vec::new();
-        for _row in rows {
-            let (record_len, len) = varint_decode(&bytes[i..]);
-            let record_format = RecordFormat::parse_header(record_len);
-            i += len;
-            record_formats.push(record_format)
-        }
-
-        for (row, record_format) in rows.iter().zip(record_formats) {
-            let record_body = RecordBodyFormat::deserialize(&record_format, &bytes[i..]);
-            i += record_format.size();
-            ret.push((row.clone(), record_body));
-        }
-
-        ret
     }
 }
 impl fmt::Display for RecordBodyFormat {
@@ -248,35 +296,18 @@ impl fmt::Display for RecordBodyFormat {
         match self {
             Self::String(string) => write!(f, "{string}"),
             Self::Blob(bytes) => write!(f, "{bytes:?}"),
-            Self::Int8(i) => write!(f, "{i:02X}"),
-            Self::Int16(i) => write!(f, "{i:04X}"),
-            Self::Int24(i) => write!(f, "{i:06X}"),
-            Self::Int32(i) => write!(f, "{i:08X}"),
-            Self::Int48(i) => write!(f, "{i:012X}"),
-            Self::Int64(i) => write!(f, "{i:016X}"),
+            Self::Int8(i) => write!(f, "{i}"),
+            Self::Int16(i) => write!(f, "{i}"),
+            Self::Int24(i) => write!(f, "{i}"),
+            Self::Int32(i) => write!(f, "{i}"),
+            Self::Int48(i) => write!(f, "{i}"),
+            Self::Int64(i) => write!(f, "{i}"),
             Self::Null => write!(f, "Null"),
             Self::Zero => write!(f, "0"),
             Self::One => write!(f, "1"),
             Self::Float(i) => write!(f, "{i}"),
         }
     }
-}
-
-pub fn varint_decode(bytes: &[u8]) -> (u64, usize) {
-    let mut varint = 0;
-    let mut len = 0;
-
-    loop {
-        let byte = bytes[len];
-        len += 1;
-
-        varint = varint * 128 + ((byte & 0x7F) as u64);
-        if byte & 0x80 == 0 {
-            break;
-        }
-    }
-
-    (varint, len)
 }
 
 pub fn varint_decode_file(file: &mut File) -> Result<(u64, usize), io::Error> {

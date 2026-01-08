@@ -1,4 +1,4 @@
-use crate::cell::{BTreeLeafCell, Cells};
+use crate::cell::{BTreeCell, Cells};
 use anyhow::bail;
 use std::fs::File;
 use std::io;
@@ -64,19 +64,51 @@ impl BTreeHeader {
             _right_most_pointer: right_most_pointer,
         })
     }
-    pub fn deserialize_cells(&self, file: &mut File) -> Result<Cells, io::Error> {
-        if self.flag != BTreeCellType::TableLeaf {
-            panic!("Not b tree cell \n{:?}", self)
+    pub fn deserialize_table_leaf_cells(
+        &self,
+        b_trees: &[Self],
+        file: &mut File,
+    ) -> Result<Cells, io::Error> {
+        let mut trees: Vec<&Self> = vec![self];
+
+        if let Some(right_pointer) = self._right_most_pointer {
+            let index = (right_pointer - 2) as usize;
+
+            if index < b_trees.len() {
+                let next_tree = &b_trees[index];
+                trees.push(next_tree);
+                eprintln!("{:?}", next_tree);
+            }
         }
 
-        let mut cells = Vec::new();
-        for cell_offset in &self.cell_pointer.pointers {
-            file.seek(SeekFrom::Start(*cell_offset))?;
-            let cell = BTreeLeafCell::deserialize(file)?;
+        let mut tree_cells: Vec<BTreeCell> = Vec::new();
+        let mut table_leaf_cells = Vec::new();
 
-            cells.push(cell);
+        while let Some(tree) = trees.pop() {
+            for cell_offset in tree.cell_pointers() {
+                file.seek(SeekFrom::Start(*cell_offset))?;
+                let cell = BTreeCell::deserialize(file, &tree.flag)?;
+                tree_cells.push(cell)
+            }
+
+            while let Some(tree_cell) = tree_cells.pop() {
+                match tree_cell {
+                    BTreeCell::InteriorTable(table_interior) => {
+                        let index = (table_interior.left_child_page - 2) as usize;
+                        if index < b_trees.len() {
+                            let next_tree = &b_trees[index];
+                            trees.push(next_tree);
+                        }
+                    }
+                    BTreeCell::TableLeaf(table_leaf) => table_leaf_cells.push(table_leaf),
+                }
+            }
         }
-        Ok(Cells::new(cells))
+
+        Ok(Cells::new(table_leaf_cells))
+    }
+    pub fn cell_pointers(&self) -> &[u64] {
+        &self.cell_pointer.pointers
     }
 }
 

@@ -1,15 +1,12 @@
 #![recursion_limit = "256"]
 
 mod header;
-
 use header::Header;
-use std::collections::HashMap;
 mod b_tree;
 use b_tree::BTreeHeader;
 mod cell;
-use cell::{Cells, Schema};
+use cell::{BTreeCell, Cells, Schema};
 mod sql;
-
 use sql::Sql;
 
 use anyhow::{Result, bail};
@@ -23,11 +20,11 @@ struct Sqlite {
     header: Header,
     pub schema: (BTreeHeader, Vec<Schema>),
     pub b_trees_contents: Vec<BTreeHeader>,
-    root_lookup: HashMap<i8, usize>,
 }
 impl Sqlite {
     fn deserialize(file: &mut File) -> Result<Self, io::Error> {
         let header = Header::deserialize(file)?;
+        eprintln!("{header:#?}");
 
         let schema_header = BTreeHeader::deserialize(file, 0)?;
 
@@ -43,12 +40,6 @@ impl Sqlite {
 
         let mut b_trees_contents: Vec<BTreeHeader> = Vec::new();
 
-        let mut root_lookup: HashMap<i8, usize> = HashMap::new();
-
-        for (i, schema) in schemas.iter().enumerate() {
-            root_lookup.insert(schema.root_page, i);
-        }
-
         let freelist_range = header.freelist_range();
         for i in 1..header.database_size {
             if freelist_range.contains(&((i + 1) as usize)) {
@@ -63,16 +54,27 @@ impl Sqlite {
             b_trees_contents.push(b_tree);
         }
 
-        for i in &root_lookup {
-            eprintln!("{i:?}");
-        }
-
         Ok(Self {
             header,
             schema: (schema_header, schemas),
             b_trees_contents,
-            root_lookup,
         })
+    }
+    fn get_b_tree(&self, file: &mut File, root: i8) -> Result<(BTreeHeader, Vec<BTreeCell>)> {
+        if self.header.freelist_range().contains(&(root as usize)) {
+            bail!("Freelist page");
+        }
+        let page_offset = self.header.page_size as u64 * root as u64;
+
+        file.seek(SeekFrom::Start(page_offset))?;
+
+        let Ok(header) = BTreeHeader::deserialize(file, page_offset) else {
+            bail!("deserialize error")
+        };
+
+        let btree_cells = BTreeCell::deserialize_cells(file, &header)?;
+
+        Ok((header, btree_cells))
     }
 
     fn get_schema(&self, table: &str) -> Result<&Schema> {
@@ -81,11 +83,22 @@ impl Sqlite {
         };
         Ok(schema)
     }
-    fn get_cells(&self, root: i8, file: &mut File) -> std::result::Result<Cells, io::Error> {
-        let index = self.root_lookup.get(&root).unwrap();
+    fn get_cells(&self, root: i8, file: &mut File) -> Result<Cells, io::Error> {
+        self.b_trees_contents[(root - 2) as usize]
+            .deserialize_table_leaf_cells(&self.b_trees_contents, file)
+    }
 
-        // self.b_trees_contents[(root - 2) as usize].deserialize_cells(file)
-        self.b_trees_contents[*index].deserialize_cells(file)
+    fn read_cells_from_file(&self, root: i8, file: &mut File) -> Result<Cells> {
+        let mut cells = Cells::new(Vec::new());
+
+        for cell in self.get_b_tree(file, root)?.1 {
+            match cell {
+                BTreeCell::TableLeaf(table_leaf_cell) => cells.cells.push(table_leaf_cell),
+                _ => todo!(),
+            }
+        }
+
+        todo!()
     }
 }
 
@@ -100,9 +113,6 @@ fn main() -> Result<()> {
 
     let mut file = File::open(&args[1])?;
     let sqlite = Sqlite::deserialize(&mut file)?;
-
-    // eprintln!("sqlite: {:#X?}", sqlite.b_trees_contents.len());
-    // eprintln!("sqlite: {:#X?}", sqlite);
 
     // Parse command and act accordingly
     let command = &args[2];
