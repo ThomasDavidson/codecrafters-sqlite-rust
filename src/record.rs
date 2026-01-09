@@ -131,10 +131,10 @@ impl RecordBodyFormat {
             RecordFormat::Int8 => Self::Int8(i8::from_be_bytes([bytes[0]])),
             RecordFormat::Int16 => Self::Int16(i16::from_be_bytes([bytes[0], bytes[1]])),
             RecordFormat::Int24 => {
-                Self::Int24(i32::from_be_bytes([bytes[0], bytes[1], bytes[2], 0]))
+                Self::Int24(i32::from_be_bytes([0, bytes[0], bytes[1], bytes[2]]))
             }
             RecordFormat::Int48 => Self::Int48(i64::from_be_bytes([
-                bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], 0, 0,
+                0, 0, bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5],
             ])),
             RecordFormat::Int64 => Self::Int64(i64::from_be_bytes([
                 bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
