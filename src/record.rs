@@ -123,7 +123,7 @@ impl RecordFormat {
             Self::String(size) => *size as usize,
             Self::Blob(size) => *size as usize,
             Self::Internal => 0,
-            Self::One => 1,
+            Self::One => 0,
         }
     }
 }
