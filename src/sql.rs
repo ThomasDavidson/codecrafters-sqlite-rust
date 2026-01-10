@@ -4,7 +4,7 @@ use anyhow::{Error, Result, bail};
 use regex::Regex;
 use std::cmp::PartialEq;
 use std::collections::{HashMap, VecDeque};
-use std::fs::File;
+use std::io::{Read, Seek};
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -126,7 +126,7 @@ impl Sql {
         Ok(rows)
     }
 
-    pub fn execute(&self, sqlite: &Sqlite, file: &mut File) -> Result<(), Error> {
+    pub fn execute<T: Read + Seek>(&self, sqlite: &Sqlite, file: &mut T) -> Result<(), Error> {
         let mut output: Vec<HashMap<usize, RecordBodyFormat>> = Vec::new();
         let mut table_schema: Option<&Schema> = None;
         let mut rows: Vec<Row> = Vec::new();

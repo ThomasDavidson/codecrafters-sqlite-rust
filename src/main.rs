@@ -13,8 +13,8 @@ use crate::record::RecordBodyFormat;
 use anyhow::{Result, bail};
 use std::fs::File;
 use std::io;
-use std::io::SeekFrom;
 use std::io::prelude::*;
+use std::io::{BufReader, SeekFrom};
 use std::time::Instant;
 
 #[derive(Debug)]
@@ -25,7 +25,7 @@ struct Sqlite {
 }
 
 impl Sqlite {
-    fn deserialize(file: &mut File) -> Result<Self> {
+    fn deserialize<T: Read + Seek>(file: &mut T) -> Result<Self> {
         let header = Header::deserialize(file)?;
 
         let schema_header = BTreeHeader::deserialize(file, 0)?;
@@ -47,9 +47,9 @@ impl Sqlite {
         })
     }
 
-    fn read_header_from_file(
+    fn read_header_from_file<T: Read + Seek>(
         &self,
-        file: &mut File,
+        file: &mut T,
         root: usize,
     ) -> Result<BTreeHeader, io::Error> {
         let page_offset = self.header.page_size as u64 * (root - 1) as u64;
@@ -88,13 +88,13 @@ impl Sqlite {
 
         Ok((schema, false))
     }
-    fn append_cell_with_row(
+    fn append_cell_with_row<T: Read + Seek>(
         &self,
         values_list: &mut [HashMap<usize, RecordBodyFormat>],
         rows: &mut Vec<Row>,
         schema: &Schema,
         select_row: &str,
-        file: &mut File,
+        file: &mut T,
     ) -> Result<()> {
         let Some((primary, _)) = rows
             .iter()
@@ -138,11 +138,11 @@ impl Sqlite {
 
         Ok(())
     }
-    fn find_cell_with_id(
+    fn find_cell_with_id<T: Read + Seek>(
         &self,
         id: u64,
         schema: &Schema,
-        file: &mut File,
+        file: &mut T,
     ) -> Result<Vec<RecordBodyFormat>> {
         let full_schema: &Schema = if schema.schema_type == SchemaType::Index {
             self.get_schema(&schema.table_name, None)?.0
@@ -226,9 +226,9 @@ impl Sqlite {
         bail!("Id not found")
     }
 
-    fn read_cells_from_file(
+    fn read_cells_from_file<T: Read + Seek>(
         &self,
-        file: &mut File,
+        file: &mut T,
         root: usize,
         condition: Option<(usize, &str, &str)>,
     ) -> Result<Cells> {
@@ -339,9 +339,11 @@ fn main() -> Result<()> {
 
     eprintln!("{:?}", args);
 
-    let mut file = File::open(&args[1])?;
+    let file = File::open(&args[1])?;
+    let mut reader = BufReader::new(file);
+
     eprintln!("\tStarting {:?}", now.elapsed());
-    let sqlite = Sqlite::deserialize(&mut file)?;
+    let sqlite = Sqlite::deserialize(&mut reader)?;
     eprintln!("\tDeserialize {:?}", now.elapsed());
 
     // Parse command and act accordingly
@@ -363,7 +365,7 @@ fn main() -> Result<()> {
         command if command.to_ascii_lowercase().starts_with("select") => {
             let sql_input = Sql::deserialize(command);
 
-            sql_input.execute(&sqlite, &mut file)?;
+            sql_input.execute(&sqlite, &mut reader)?;
         }
         _ => bail!("Missing or invalid command passed: {}", command),
     }

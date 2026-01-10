@@ -1,4 +1,3 @@
-use std::fs::File;
 use std::io;
 use std::io::Read;
 
@@ -13,7 +12,7 @@ pub struct Header {
 }
 
 impl Header {
-    pub fn deserialize(file: &mut File) -> Result<Self, io::Error> {
+    pub fn deserialize<T: Read>(file: &mut T) -> Result<Self, io::Error> {
         let mut header = [0; 100];
         file.read_exact(&mut header)?;
         let string = header[0..16].iter().map(|c| *c as char).collect::<String>();

@@ -1,7 +1,6 @@
 use crate::record::{RecordBodyFormat, RecordFormat, varint_decode_file};
 use anyhow::{Result, bail};
 use std::collections::HashMap;
-use std::fs::File;
 use std::io;
 use std::io::SeekFrom;
 use std::io::prelude::*;
@@ -36,7 +35,7 @@ pub struct BTreeHeader {
 }
 
 impl BTreeHeader {
-    pub fn deserialize(file: &mut File, offset: u64) -> Result<Self, io::Error> {
+    pub fn deserialize<T: Read + Seek>(file: &mut T, offset: u64) -> Result<Self, io::Error> {
         let mut b_tree_header = [0; 8];
         file.read_exact(&mut b_tree_header)?;
         let flag = BTreeCellType::parse(b_tree_header[0]).unwrap();
@@ -94,8 +93,8 @@ pub struct CellPointer {
     pub pointers: Vec<u64>,
 }
 impl CellPointer {
-    fn deserialize(
-        file: &mut File,
+    fn deserialize<T: Read>(
+        file: &mut T,
         number_tables: u16,
         offset: u64,
     ) -> anyhow::Result<Self, io::Error> {
@@ -146,7 +145,10 @@ pub enum BTreeCell {
 }
 
 impl BTreeCell {
-    pub fn deserialize(file: &mut File, btree_cell_type: &BTreeCellType) -> Result<Self> {
+    pub fn deserialize<T: Read + Seek>(
+        file: &mut T,
+        btree_cell_type: &BTreeCellType,
+    ) -> Result<Self> {
         Ok(match btree_cell_type {
             BTreeCellType::TableInterior => {
                 Self::InteriorTable(InteriorTableCell::deserialize(file)?)
@@ -156,7 +158,10 @@ impl BTreeCell {
             BTreeCellType::IndexLeaf => Self::IndexLeaf(IndexLeaf::deserialize(file)?),
         })
     }
-    pub fn deserialize_cells(file: &mut File, btree_header: &BTreeHeader) -> Result<Vec<Self>> {
+    pub fn deserialize_cells<T: Read + Seek>(
+        file: &mut T,
+        btree_header: &BTreeHeader,
+    ) -> Result<Vec<Self>> {
         let mut b_tree_cells = Vec::new();
 
         for cell_offset in btree_header.cell_pointers() {
@@ -190,7 +195,7 @@ pub struct IndexLeaf {
     pub overflow_page: Option<u32>,
 }
 impl IndexLeaf {
-    pub fn deserialize(file: &mut File) -> Result<Self, io::Error> {
+    pub fn deserialize<T: Read>(file: &mut T) -> Result<Self, io::Error> {
         let mut read_total = 0;
         let record_size = varint_decode_file(file)?.0;
         let (header_size, len) = varint_decode_file(file)?;
@@ -246,7 +251,7 @@ pub struct IndexInterior {
     pub overflow_page: Option<u32>,
 }
 impl IndexInterior {
-    pub fn deserialize(file: &mut File) -> Result<Self, io::Error> {
+    pub fn deserialize<T: Read>(file: &mut T) -> Result<Self, io::Error> {
         let mut buffer = [0; 4];
         file.read_exact(&mut buffer)?;
         let left_child_page = u32::from_be_bytes(buffer);
@@ -306,7 +311,7 @@ pub struct InteriorTableCell {
 }
 
 impl InteriorTableCell {
-    pub fn deserialize(file: &mut File) -> Result<Self, io::Error> {
+    pub fn deserialize<T: Read>(file: &mut T) -> Result<Self, io::Error> {
         let mut buffer = [0; 4];
         file.read_exact(&mut buffer)?;
         let left_child_page = u32::from_be_bytes(buffer);
@@ -328,7 +333,7 @@ pub struct BTreeLeafCell {
 }
 
 impl BTreeLeafCell {
-    pub fn deserialize(file: &mut File) -> Result<Self> {
+    pub fn deserialize<T: Read>(file: &mut T) -> Result<Self> {
         let mut read_total = 0;
         let record_size = varint_decode_file(file)?.0;
 

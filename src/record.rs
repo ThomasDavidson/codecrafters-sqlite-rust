@@ -2,7 +2,6 @@ use crate::b_tree::BTreeLeafCell;
 use crate::sql::Sql;
 use anyhow::{Result, bail};
 use std::fmt::Formatter;
-use std::fs::File;
 use std::io::prelude::*;
 use std::ops::Rem;
 use std::{fmt, io};
@@ -32,7 +31,7 @@ pub struct Schema {
 }
 
 impl Schema {
-    pub fn deserialize(file: &mut File) -> Result<Self> {
+    pub fn deserialize<T: Read>(file: &mut T) -> Result<Self> {
         let contents = BTreeLeafCell::deserialize(file)?.payload;
 
         let schema_type = SchemaType::parse(contents[0].as_str().unwrap());
@@ -210,7 +209,7 @@ impl fmt::Display for RecordBodyFormat {
     }
 }
 
-pub fn varint_decode_file(file: &mut File) -> Result<(u64, usize), io::Error> {
+pub fn varint_decode_file<T: Read>(file: &mut T) -> Result<(u64, usize), io::Error> {
     let mut varint = 0;
     let mut len = 0;
 
