@@ -145,19 +145,104 @@ pub enum BTreeCell {
 }
 
 impl BTreeCell {
-    pub fn deserialize<T: Read + Seek>(
+    pub fn deserialize<T: Read>(
         file: &mut T,
-        btree_cell_type: &BTreeCellType,
-    ) -> Result<Self> {
-        Ok(match btree_cell_type {
-            BTreeCellType::TableInterior => {
-                Self::InteriorTable(InteriorTableCell::deserialize(file)?)
+        cell_type: &BTreeCellType,
+    ) -> Result<Self, io::Error> {
+        let left_child = match cell_type {
+            BTreeCellType::IndexInterior | BTreeCellType::TableInterior => {
+                let mut buffer = [0; 4];
+                file.read_exact(&mut buffer)?;
+                Some(u32::from_be_bytes(buffer))
             }
-            BTreeCellType::TableLeaf => Self::TableLeaf(BTreeLeafCell::deserialize(file)?),
-            BTreeCellType::IndexInterior => Self::IndexInterior(IndexInterior::deserialize(file)?),
-            BTreeCellType::IndexLeaf => Self::IndexLeaf(IndexLeaf::deserialize(file)?),
+            BTreeCellType::IndexLeaf | BTreeCellType::TableLeaf => None,
+        };
+
+        let payload_len = match cell_type {
+            BTreeCellType::IndexLeaf | BTreeCellType::TableLeaf | BTreeCellType::IndexInterior => {
+                Some(varint_decode_file(file)?.0)
+            }
+            BTreeCellType::TableInterior => None,
+        };
+
+        let row_id = match cell_type {
+            BTreeCellType::TableInterior | BTreeCellType::TableLeaf => {
+                Some(varint_decode_file(file)?.0)
+            }
+            BTreeCellType::IndexInterior | BTreeCellType::IndexLeaf => None,
+        };
+
+        let payload = match cell_type {
+            BTreeCellType::IndexLeaf | BTreeCellType::TableLeaf | BTreeCellType::IndexInterior => {
+                let payload_len = payload_len.unwrap();
+
+                let (header_size, len) = varint_decode_file(file)?;
+
+                let mut record_formats: Vec<RecordFormat> = Vec::new();
+
+                let mut read_total = len;
+
+                while header_size as usize > read_total {
+                    let (record_size, len) = varint_decode_file(file)?;
+                    read_total += len;
+
+                    let record_format = RecordFormat::parse_header(record_size);
+                    record_formats.push(record_format)
+                }
+
+                let mut payload: Vec<RecordBodyFormat> = Vec::new();
+
+                for record in &record_formats {
+                    if read_total > payload_len as usize {
+                        eprintln!("Read:{read_total} Size: {payload_len}");
+                        eprintln!("{payload:?}");
+                        panic!("");
+                    }
+                    let size = record.size();
+                    read_total += size;
+                    let mut buffer = vec![0; record.size()];
+                    file.read_exact(&mut buffer)?;
+
+                    let record_body = RecordBodyFormat::deserialize(record, &buffer);
+                    payload.push(record_body);
+                }
+                let overflow_page = if read_total < payload_len as usize {
+                    let mut buffer = [0; 4];
+                    file.read_exact(&mut buffer)?;
+                    let overflow_page = u32::from_be_bytes(buffer);
+                    eprintln!("Overflow: {overflow_page}");
+
+                    Some(overflow_page)
+                } else {
+                    None
+                };
+                Some((payload, overflow_page))
+            }
+            BTreeCellType::TableInterior => None,
+        };
+
+        Ok(match cell_type {
+            BTreeCellType::TableLeaf => Self::TableLeaf(BTreeLeafCell {
+                row_id: row_id.unwrap(),
+                overflow_page: payload.as_ref().unwrap().1,
+                payload: payload.unwrap().0,
+            }),
+            BTreeCellType::TableInterior => Self::InteriorTable(InteriorTableCell {
+                row_id: row_id.unwrap(),
+                left_child_page: left_child.unwrap(),
+            }),
+            BTreeCellType::IndexLeaf => Self::IndexLeaf(IndexLeaf {
+                overflow_page: payload.as_ref().unwrap().1,
+                payload: payload.unwrap().0,
+            }),
+            BTreeCellType::IndexInterior => Self::IndexInterior(IndexInterior {
+                left_child_page: left_child.unwrap(),
+                overflow_page: payload.as_ref().unwrap().1,
+                payload: payload.unwrap().0,
+            }),
         })
     }
+
     pub fn deserialize_cells<T: Read + Seek>(
         file: &mut T,
         btree_header: &BTreeHeader,
@@ -194,55 +279,6 @@ pub struct IndexLeaf {
     pub payload: Vec<RecordBodyFormat>,
     pub overflow_page: Option<u32>,
 }
-impl IndexLeaf {
-    pub fn deserialize<T: Read>(file: &mut T) -> Result<Self, io::Error> {
-        let mut read_total = 0;
-        let record_size = varint_decode_file(file)?.0;
-        let (header_size, len) = varint_decode_file(file)?;
-        let mut header_read_total = len;
-
-        let mut record_formats: Vec<RecordFormat> = Vec::new();
-
-        while header_size as usize > header_read_total {
-            let (record_size, len) = varint_decode_file(file)?;
-            header_read_total += len;
-
-            let record_format = RecordFormat::parse_header(record_size);
-            record_formats.push(record_format)
-        }
-        let mut payload: Vec<RecordBodyFormat> = Vec::new();
-
-        read_total += header_read_total;
-        for record in &record_formats {
-            if read_total > record_size as usize {
-                panic!()
-            }
-            let size = record.size();
-            read_total += size;
-            let mut buffer = vec![0; record.size()];
-            file.read_exact(&mut buffer)?;
-
-            let record_body = RecordBodyFormat::deserialize(record, &buffer);
-            payload.push(record_body);
-        }
-
-        let overflow_page = if read_total < record_size as usize {
-            let mut buffer = [0; 4];
-            file.read_exact(&mut buffer)?;
-            let overflow_page = u32::from_be_bytes(buffer);
-            eprintln!("Overflow: {overflow_page}");
-
-            Some(overflow_page)
-        } else {
-            None
-        };
-
-        Ok(Self {
-            payload,
-            overflow_page,
-        })
-    }
-}
 
 #[derive(Debug)]
 pub struct IndexInterior {
@@ -250,79 +286,11 @@ pub struct IndexInterior {
     pub payload: Vec<RecordBodyFormat>,
     pub overflow_page: Option<u32>,
 }
-impl IndexInterior {
-    pub fn deserialize<T: Read>(file: &mut T) -> Result<Self, io::Error> {
-        let mut buffer = [0; 4];
-        file.read_exact(&mut buffer)?;
-        let left_child_page = u32::from_be_bytes(buffer);
-
-        let record_size = varint_decode_file(file)?.0;
-
-        let mut record_formats: Vec<RecordFormat> = Vec::new();
-
-        let (header_size, len) = varint_decode_file(file)?;
-        let mut read_total = len;
-
-        while header_size as usize > read_total {
-            let (record_size, len) = varint_decode_file(file)?;
-            read_total += len;
-
-            let record_format = RecordFormat::parse_header(record_size);
-            record_formats.push(record_format)
-        }
-        let mut payload: Vec<RecordBodyFormat> = Vec::new();
-
-        for record in &record_formats {
-            let size = record.size();
-            read_total += size;
-            if read_total > record_size as usize {
-                break;
-            }
-            let mut buffer = vec![0; record.size()];
-            file.read_exact(&mut buffer)?;
-
-            let record_body = RecordBodyFormat::deserialize(record, &buffer);
-            payload.push(record_body);
-        }
-
-        let overflow_page = if read_total < record_size as usize {
-            let mut buffer = [0; 4];
-            file.read_exact(&mut buffer)?;
-            let overflow_page = u32::from_be_bytes(buffer);
-            eprintln!("Overflow: {overflow_page}");
-
-            Some(overflow_page)
-        } else {
-            None
-        };
-
-        Ok(Self {
-            left_child_page,
-            payload,
-            overflow_page,
-        })
-    }
-}
 
 #[derive(Debug)]
 pub struct InteriorTableCell {
     pub row_id: u64,
     pub left_child_page: u32,
-}
-
-impl InteriorTableCell {
-    pub fn deserialize<T: Read>(file: &mut T) -> Result<Self, io::Error> {
-        let mut buffer = [0; 4];
-        file.read_exact(&mut buffer)?;
-        let left_child_page = u32::from_be_bytes(buffer);
-
-        let row_id = varint_decode_file(file)?.0;
-
-        Ok(Self {
-            row_id,
-            left_child_page,
-        })
-    }
 }
 
 #[derive(Debug)]
@@ -333,59 +301,6 @@ pub struct BTreeLeafCell {
 }
 
 impl BTreeLeafCell {
-    pub fn deserialize<T: Read>(file: &mut T) -> Result<Self> {
-        let mut read_total = 0;
-        let record_size = varint_decode_file(file)?.0;
-
-        let row_id = varint_decode_file(file)?.0;
-
-        let (header_size, len) = varint_decode_file(file)?;
-
-        let mut record_formats: Vec<RecordFormat> = Vec::new();
-
-        let mut header_read_total = len;
-
-        while header_size as usize > header_read_total {
-            let (record_size, len) = varint_decode_file(file)?;
-            header_read_total += len;
-
-            let record_format = RecordFormat::parse_header(record_size);
-            record_formats.push(record_format)
-        }
-
-        read_total += header_read_total;
-        let mut payload: Vec<RecordBodyFormat> = Vec::new();
-
-        for record in &record_formats {
-            if read_total > record_size as usize {
-                panic!("");
-            }
-            let size = record.size();
-            read_total += size;
-            let mut buffer = vec![0; record.size()];
-            file.read_exact(&mut buffer)?;
-
-            let record_body = RecordBodyFormat::deserialize(record, &buffer);
-            payload.push(record_body);
-        }
-        let overflow_page = if read_total < record_size as usize {
-            let mut buffer = [0; 4];
-            file.read_exact(&mut buffer)?;
-            let overflow_page = u32::from_be_bytes(buffer);
-            eprintln!("Overflow: {overflow_page}");
-
-            Some(overflow_page)
-        } else {
-            None
-        };
-
-        Ok(Self {
-            row_id,
-            payload,
-            overflow_page,
-        })
-    }
-
     fn set_id(&mut self, row: usize) {
         if self.payload[row] == RecordBodyFormat::Null {
             self.payload[row] = RecordBodyFormat::Int64(self.row_id as i64);

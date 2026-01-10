@@ -1,4 +1,4 @@
-use crate::b_tree::BTreeLeafCell;
+use crate::b_tree::{BTreeCell, BTreeCellType};
 use crate::sql::Sql;
 use anyhow::{Result, bail};
 use std::fmt::Formatter;
@@ -32,7 +32,11 @@ pub struct Schema {
 
 impl Schema {
     pub fn deserialize<T: Read>(file: &mut T) -> Result<Self> {
-        let contents = BTreeLeafCell::deserialize(file)?.payload;
+        let BTreeCell::TableLeaf(cell) = BTreeCell::deserialize(file, &BTreeCellType::TableLeaf)?
+        else {
+            bail!("Wrong cell type")
+        };
+        let contents = cell.payload;
 
         let schema_type = SchemaType::parse(contents[0].as_str().unwrap());
 
