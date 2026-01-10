@@ -25,7 +25,7 @@ struct Sqlite {
 }
 
 impl Sqlite {
-    fn deserialize(file: &mut File) -> Result<Self, io::Error> {
+    fn deserialize(file: &mut File) -> Result<Self> {
         let header = Header::deserialize(file)?;
 
         let schema_header = BTreeHeader::deserialize(file, 0)?;
@@ -38,23 +38,7 @@ impl Sqlite {
                 file.seek(SeekFrom::Start(*pointer))?;
                 Schema::deserialize(file)
             })
-            .collect::<Result<Vec<Schema>, io::Error>>()?;
-
-        // let mut b_trees_contents: Vec<BTreeHeader> = Vec::new();
-
-        // let freelist_range = header.freelist_range();
-        // for i in 1..header.database_size {
-        //     if freelist_range.contains(&((i + 1) as usize)) {
-        //         continue;
-        //     }
-        //
-        //     let page_offset = header.page_size as u64 * i as u64;
-        //
-        //     file.seek(SeekFrom::Start(page_offset))?;
-        //     let b_tree = BTreeHeader::deserialize(file, page_offset)?;
-        //
-        //     b_trees_contents.push(b_tree);
-        // }
+            .collect::<Result<Vec<Schema>>>()?;
 
         Ok(Self {
             header,
@@ -136,15 +120,20 @@ impl Sqlite {
         let pos = rows.len();
         rows.push(row);
 
-        for values in values_list.iter_mut() {
+        let vln = values_list.len();
+        for (i, values) in values_list.iter_mut().enumerate() {
+            let now = Instant::now();
+
             let Some(id) = values.get(&primary) else {
                 bail!("primary not found");
             };
+            eprintln!("{id}\t{i}/{vln}");
             let found_values = self.find_cell_with_id(id.as_u64().unwrap(), schema, file)?;
 
             let value = found_values[row_position].clone();
 
             values.insert(pos, value);
+            eprintln!("{:?}", now.elapsed());
         }
 
         Ok(())
@@ -163,35 +152,73 @@ impl Sqlite {
 
         let header: BTreeHeader =
             self.read_header_from_file(file, full_schema.root_page as usize)?;
-        let mut headers: VecDeque<BTreeHeader> = vec![header].into();
 
-        while let Some(header) = headers.pop_front() {
-            let cells = BTreeCell::deserialize_cells(file, &header)?;
+        let mut headers: VecDeque<(BTreeHeader, u64)> =
+            vec![(header, full_schema.root_page)].into();
 
-            if let Some(right_leaf) = header.right_most_pointer {
+        while let Some((header, root)) = headers.pop_front() {
+            file.seek(SeekFrom::Start(header.cell_content_start as u64))?;
+            let largest_cell = BTreeCell::deserialize(file, &header.flag)?;
+
+            let largest_id = largest_cell.row_id().unwrap();
+
+            if largest_id > id {
+                let p: Vec<_> = header.cell_pointers().iter().enumerate().collect();
+
+                let mut pointers = &p[..];
+
+                let mut mid_point = usize::MAX;
+                loop {
+                    if mid_point == 0 || pointers.len() / 2 == mid_point {
+                        break;
+                    }
+                    mid_point = pointers.len() / 2;
+                    if mid_point >= pointers.len() {
+                        break;
+                    }
+
+                    let pointer = pointers[mid_point];
+                    file.seek(SeekFrom::Start(*pointer.1))?;
+                    let cell = BTreeCell::deserialize(file, &header.flag)?;
+
+                    if cell.row_id().unwrap() <= id {
+                        pointers = &pointers[mid_point..];
+                    } else {
+                        pointers = &pointers[..mid_point];
+                    }
+
+                    match cell {
+                        BTreeCell::TableLeaf(table_leaf) => {
+                            if id != table_leaf.row_id {
+                                continue;
+                            }
+
+                            return Ok(table_leaf.payload);
+                        }
+                        BTreeCell::InteriorTable(interior_table) => {
+                            let new_header = (
+                                self.read_header_from_file(
+                                    file,
+                                    interior_table.left_child_page as usize,
+                                )?,
+                                interior_table.left_child_page as u64,
+                            );
+                            if id > interior_table.row_id {
+                                headers.push_back(new_header);
+                            } else {
+                                headers.push_front(new_header);
+                            }
+                        }
+                        _ => panic!("Index cells not supported for searching"),
+                    }
+                }
+            } else if let Some(right_leaf) = header.right_most_pointer {
                 let header = self.read_header_from_file(file, right_leaf as usize)?;
-                headers.push_back(header);
-            }
 
-            for cell in cells {
-                match cell {
-                    BTreeCell::TableLeaf(table_leaf) => {
-                        if id != table_leaf.row_id {
-                            continue;
-                        }
-                        return Ok(table_leaf.payload);
-                    }
-                    BTreeCell::InteriorTable(interior_table) => {
-                        if id > interior_table.row_id {
-                            continue;
-                        }
-
-                        headers.push_back(self.read_header_from_file(
-                            file,
-                            interior_table.left_child_page as usize,
-                        )?);
-                    }
-                    _ => todo!("{cell:?}"),
+                if largest_id > id {
+                    headers.push_back((header, right_leaf as u64));
+                } else {
+                    headers.push_front((header, right_leaf as u64));
                 }
             }
         }
@@ -234,11 +261,7 @@ impl Sqlite {
                         if let Some(condition) = condition
                             && !check_condition(&index_leaf.payload, condition)
                         {
-                            // if !ret.cells.is_empty() {
-                            //     return Ok(ret);
-                            // }
                             if root > conditional_root || ret.cells.len() > 1 {
-                                eprintln!("{:?}", ret);
                                 return Ok(ret);
                             }
                             continue;
@@ -272,12 +295,14 @@ impl Sqlite {
                         if let Some(condition) = condition
                             && !check_condition(&index_interior.payload, condition)
                         {
+                            if !ret.cells.is_empty() {
+                                break;
+                            }
                             continue;
-                        } else {
-                            conditional_root = index_interior.left_child_page as u64;
-                            headers
-                                .retain(|(_, root)| *root >= index_interior.left_child_page as u64);
                         }
+
+                        conditional_root = index_interior.left_child_page as u64;
+                        headers.retain(|(_, root)| *root >= index_interior.left_child_page as u64);
 
                         let table_leaf = BTreeLeafCell {
                             row_id: 0,
@@ -295,93 +320,7 @@ impl Sqlite {
             }
         }
 
-        eprintln!("{:?}", ret);
         Ok(ret)
-    }
-
-    fn read_cells_from_file_(
-        &self,
-        file: &mut File,
-        root: usize,
-        condition: Option<(usize, &str, &str)>,
-    ) -> Result<Cells> {
-        let now = Instant::now();
-
-        let mut cells = Cells::new(Vec::new());
-
-        let (header, new_cells) = self.get_b_tree(file, root)?;
-
-        if let Some(right_leaf) = header.right_most_pointer {
-            let mut new_cells = self.read_cells_from_file(file, right_leaf as usize, condition)?;
-
-            cells.cells.append(&mut new_cells.cells)
-        }
-
-        let mut time = 0;
-
-        for cell in new_cells {
-            let new_time = now.elapsed().as_secs();
-
-            if new_time != time {
-                time = new_time;
-                eprintln!(
-                    "Read cells progress: {} {:?}",
-                    cells.cells.len(),
-                    now.elapsed()
-                );
-            }
-
-            match cell {
-                BTreeCell::TableLeaf(table_leaf_cell) => {
-                    if let Some(condition) = condition
-                        && !check_condition(&table_leaf_cell.payload, condition)
-                    {
-                        continue;
-                    }
-                    cells.cells.push(table_leaf_cell);
-                }
-                BTreeCell::InteriorTable(interior_table) => {
-                    let mut new_cells = self.read_cells_from_file(
-                        file,
-                        interior_table.left_child_page as usize,
-                        condition,
-                    )?;
-
-                    if let Some(condition) = condition {
-                        new_cells
-                            .cells
-                            .retain(|cell| check_condition(&cell.payload, condition));
-                    }
-
-                    cells.cells.append(&mut new_cells.cells)
-                }
-                BTreeCell::IndexInterior(index_interior) => {
-                    let mut new_cells = self.read_cells_from_file(
-                        file,
-                        index_interior.left_child_page as usize,
-                        condition,
-                    )?;
-                    cells.cells.append(&mut new_cells.cells);
-                }
-                BTreeCell::IndexLeaf(index_leaf) => {
-                    if let Some(condition) = condition
-                        && !check_condition(&index_leaf.payload, condition)
-                    {
-                        continue;
-                    }
-
-                    let new_cell = BTreeLeafCell {
-                        row_id: 0,
-                        payload: index_leaf.payload,
-                        overflow_page: index_leaf.overflow_page,
-                    };
-
-                    cells.cells.push(new_cell);
-                }
-            }
-        }
-
-        Ok(cells)
     }
 }
 
@@ -394,6 +333,11 @@ fn main() -> Result<()> {
         2 => bail!("Missing <command>"),
         _ => {}
     }
+
+    // skip first args so flamegraph works
+    let args = &args[(args.len() - 3)..args.len()];
+
+    eprintln!("{:?}", args);
 
     let mut file = File::open(&args[1])?;
     eprintln!("\tStarting {:?}", now.elapsed());

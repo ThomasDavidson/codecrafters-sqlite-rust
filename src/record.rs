@@ -32,7 +32,7 @@ pub struct Schema {
 }
 
 impl Schema {
-    pub fn deserialize(file: &mut File) -> Result<Self, io::Error> {
+    pub fn deserialize(file: &mut File) -> Result<Self> {
         let contents = BTreeLeafCell::deserialize(file)?.payload;
 
         let schema_type = SchemaType::parse(contents[0].as_str().unwrap());
@@ -125,7 +125,7 @@ impl RecordFormat {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RecordBodyFormat {
     Int8(i8),
     Int16(i16),

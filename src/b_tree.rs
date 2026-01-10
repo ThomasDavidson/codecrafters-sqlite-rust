@@ -1,4 +1,3 @@
-use crate::Sqlite;
 use crate::record::{RecordBodyFormat, RecordFormat, varint_decode_file};
 use anyhow::{Result, bail};
 use std::collections::HashMap;
@@ -30,7 +29,7 @@ pub struct BTreeHeader {
     pub flag: BTreeCellType,
     _freeblock: Freeblock,
     pub number_tables: u16,
-    _cell_content_start: u32,
+    pub cell_content_start: u32,
     _fragmented_free_bytes: u8,
     pub cell_pointer: CellPointer,
     pub right_most_pointer: Option<u32>,
@@ -51,7 +50,7 @@ impl BTreeHeader {
                 None
             };
 
-        let _cell_content_start = match u16::from_be_bytes([b_tree_header[5], b_tree_header[6]]) {
+        let cell_content_start = match u16::from_be_bytes([b_tree_header[5], b_tree_header[6]]) {
             0 => 65536,
             a => a as u32,
         } + offset as u32;
@@ -64,7 +63,7 @@ impl BTreeHeader {
             flag,
             _freeblock: Freeblock::parse(b_tree_header[1]),
             number_tables,
-            _cell_content_start,
+            cell_content_start,
             _fragmented_free_bytes: b_tree_header[7],
             cell_pointer,
             right_most_pointer,
@@ -147,10 +146,7 @@ pub enum BTreeCell {
 }
 
 impl BTreeCell {
-    pub fn deserialize(
-        file: &mut File,
-        btree_cell_type: &BTreeCellType,
-    ) -> Result<Self, io::Error> {
+    pub fn deserialize(file: &mut File, btree_cell_type: &BTreeCellType) -> Result<Self> {
         Ok(match btree_cell_type {
             BTreeCellType::TableInterior => {
                 Self::InteriorTable(InteriorTableCell::deserialize(file)?)
@@ -160,10 +156,7 @@ impl BTreeCell {
             BTreeCellType::IndexLeaf => Self::IndexLeaf(IndexLeaf::deserialize(file)?),
         })
     }
-    pub fn deserialize_cells(
-        file: &mut File,
-        btree_header: &BTreeHeader,
-    ) -> Result<Vec<Self>, io::Error> {
+    pub fn deserialize_cells(file: &mut File, btree_header: &BTreeHeader) -> Result<Vec<Self>> {
         let mut b_tree_cells = Vec::new();
 
         for cell_offset in btree_header.cell_pointers() {
@@ -175,22 +168,20 @@ impl BTreeCell {
         Ok(b_tree_cells)
     }
 
-    // returns the cells and header that interior page types are pointing to
-    pub fn traverse_b_tree(
-        &self,
-        file: &mut File,
-        sqlite: &Sqlite,
-    ) -> Result<Option<(BTreeHeader, Vec<BTreeCell>)>> {
-        Ok(Some(match self {
-            BTreeCell::InteriorTable(interior_table) => {
-                sqlite.get_b_tree(file, interior_table.left_child_page as usize)?
-            }
-            BTreeCell::IndexInterior(index_interior) => {
-                sqlite.get_b_tree(file, index_interior.left_child_page as usize)?
-            }
-            BTreeCell::TableLeaf(_) => return Ok(None),
-            BTreeCell::IndexLeaf(_) => return Ok(None),
-        }))
+    pub fn row_id(&self) -> Option<u64> {
+        Some(match self {
+            BTreeCell::TableLeaf(table) => table.row_id,
+            BTreeCell::InteriorTable(table) => table.row_id,
+            _ => return None,
+        })
+    }
+    pub fn _cell_type(&self) -> BTreeCellType {
+        match self {
+            BTreeCell::InteriorTable(_) => BTreeCellType::TableInterior,
+            BTreeCell::IndexInterior(_) => BTreeCellType::IndexInterior,
+            BTreeCell::TableLeaf(_) => BTreeCellType::TableLeaf,
+            BTreeCell::IndexLeaf(_) => BTreeCellType::IndexLeaf,
+        }
     }
 }
 #[derive(Debug)]
@@ -200,27 +191,29 @@ pub struct IndexLeaf {
 }
 impl IndexLeaf {
     pub fn deserialize(file: &mut File) -> Result<Self, io::Error> {
+        let mut read_total = 0;
         let record_size = varint_decode_file(file)?.0;
         let (header_size, len) = varint_decode_file(file)?;
-        let mut read_total = len;
+        let mut header_read_total = len;
 
         let mut record_formats: Vec<RecordFormat> = Vec::new();
 
-        while header_size as usize > read_total {
+        while header_size as usize > header_read_total {
             let (record_size, len) = varint_decode_file(file)?;
-            read_total += len;
+            header_read_total += len;
 
             let record_format = RecordFormat::parse_header(record_size);
             record_formats.push(record_format)
         }
         let mut payload: Vec<RecordBodyFormat> = Vec::new();
 
+        read_total += header_read_total;
         for record in &record_formats {
+            if read_total > record_size as usize {
+                panic!()
+            }
             let size = record.size();
             read_total += size;
-            if read_total > record_size as usize {
-                break;
-            }
             let mut buffer = vec![0; record.size()];
             file.read_exact(&mut buffer)?;
 
@@ -232,6 +225,7 @@ impl IndexLeaf {
             let mut buffer = [0; 4];
             file.read_exact(&mut buffer)?;
             let overflow_page = u32::from_be_bytes(buffer);
+            eprintln!("Overflow: {overflow_page}");
 
             Some(overflow_page)
         } else {
@@ -334,13 +328,9 @@ pub struct BTreeLeafCell {
 }
 
 impl BTreeLeafCell {
-    pub fn deserialize(file: &mut File) -> Result<Self, io::Error> {
+    pub fn deserialize(file: &mut File) -> Result<Self> {
+        let mut read_total = 0;
         let record_size = varint_decode_file(file)?.0;
-
-        // let mut buffer = vec![0; record_size as usize];
-        // file.read_exact(&mut buffer)?;
-        //
-        // file.seek(SeekFrom::Current(-(record_size as i64)))?;
 
         let row_id = varint_decode_file(file)?.0;
 
@@ -348,24 +338,25 @@ impl BTreeLeafCell {
 
         let mut record_formats: Vec<RecordFormat> = Vec::new();
 
-        let mut read_total = len;
+        let mut header_read_total = len;
 
-        while header_size as usize > read_total {
+        while header_size as usize > header_read_total {
             let (record_size, len) = varint_decode_file(file)?;
-            read_total += len;
+            header_read_total += len;
 
             let record_format = RecordFormat::parse_header(record_size);
             record_formats.push(record_format)
         }
 
+        read_total += header_read_total;
         let mut payload: Vec<RecordBodyFormat> = Vec::new();
 
         for record in &record_formats {
+            if read_total > record_size as usize {
+                panic!("");
+            }
             let size = record.size();
             read_total += size;
-            if read_total > record_size as usize {
-                break;
-            }
             let mut buffer = vec![0; record.size()];
             file.read_exact(&mut buffer)?;
 
@@ -391,6 +382,8 @@ impl BTreeLeafCell {
     }
 
     fn set_id(&mut self, row: usize) {
-        self.payload[row] = RecordBodyFormat::Int64(self.row_id as i64);
+        if self.payload[row] == RecordBodyFormat::Null {
+            self.payload[row] = RecordBodyFormat::Int64(self.row_id as i64);
+        }
     }
 }

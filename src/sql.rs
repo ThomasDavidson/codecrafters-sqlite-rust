@@ -164,22 +164,20 @@ impl Sql {
                     sql_keyword: SqlKeyword::Select,
                     string: select_row,
                 } => {
-                    let Some(schema) = table_schema else {
-                        panic!()
-                    };
+                    let Some(schema) = table_schema else { panic!() };
 
                     if output.is_empty() {
-                        eprintln!("Empty output");
-                        panic!();
-                        output = sqlite
-                            .read_cells_from_file(file, schema.root_page as usize, None)?
-                            .get_all();
+                        let mut cells =
+                            sqlite.read_cells_from_file(file, schema.root_page as usize, None)?;
+                        if let Some(id) = get_rows_pos(&rows, "id") {
+                            cells.set_id_row(id);
+                        }
+                        output = cells.get_all();
                     };
-
                     let find = match get_rows_pos(&rows, select_row) {
                         Some(find) => find,
                         None => {
-                            eprintln!("Missing Cells");
+                            eprintln!("Missing Rows");
                             sqlite.append_cell_with_row(
                                 &mut output,
                                 &mut rows,
@@ -200,11 +198,12 @@ impl Sql {
                 } => {
                     let Some(schema) = table_schema else { panic!() };
                     if output.is_empty() {
-                        panic!();
-                        eprintln!("Empty output");
-                        output = sqlite
-                            .read_cells_from_file(file, schema.root_page as usize, None)?
-                            .get_all();
+                        let mut cells =
+                            sqlite.read_cells_from_file(file, schema.root_page as usize, None)?;
+                        if let Some(id) = get_rows_pos(&rows, "id") {
+                            cells.set_id_row(id);
+                        }
+                        output = cells.get_all();
                     };
                     // eprintln!("{output:?}");
 
@@ -245,13 +244,19 @@ impl Sql {
                         bail!("Row not found")
                     };
 
-                    output = sqlite
-                        .read_cells_from_file(
-                            file,
-                            schema.root_page as usize,
-                            Some((select_row, condition[2].as_str(), condition[1].as_str())),
-                        )?
-                        .get_all();
+                    let now = Instant::now();
+                    let mut cells = sqlite.read_cells_from_file(
+                        file,
+                        schema.root_page as usize,
+                        Some((select_row, condition[2].as_str(), condition[1].as_str())),
+                    )?;
+                    eprintln!("Read cells: {:?}", now.elapsed());
+
+                    if let Some(id) = get_rows_pos(&rows, "id") {
+                        cells.set_id_row(id);
+                    }
+
+                    output = cells.get_all();
                 }
                 SqlToken::Complex {
                     sql_keyword: SqlKeyword::Select,
@@ -264,9 +269,12 @@ impl Sql {
                 {
                     let Some(schema) = table_schema else { panic!() };
                     if output.is_empty() {
-                        output = sqlite
-                            .read_cells_from_file(file, schema.root_page as usize, None)?
-                            .get_all();
+                        let mut cells =
+                            sqlite.read_cells_from_file(file, schema.root_page as usize, None)?;
+                        if let Some(id) = get_rows_pos(&rows, "id") {
+                            cells.set_id_row(id);
+                        }
+                        output = cells.get_all();
                     };
 
                     output_count = true
@@ -536,11 +544,6 @@ pub fn check_condition(
     values: &[RecordBodyFormat],
     (row, condition, operator): (usize, &str, &str),
 ) -> bool {
-    // eprintln!();
-    // eprintln!("{values:?}");
-    // eprintln!("{}, {}, {}", row, condition, operator);
-    // eprintln!();
-
     let Ok(cond): Result<&str> = values[row].as_str() else {
         return false;
     };
