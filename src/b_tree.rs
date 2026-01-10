@@ -1,5 +1,6 @@
+use crate::Sqlite;
 use crate::record::{RecordBodyFormat, RecordFormat, varint_decode_file};
-use anyhow::bail;
+use anyhow::{Result, bail};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io;
@@ -14,7 +15,7 @@ pub enum BTreeCellType {
     IndexInterior,
 }
 impl BTreeCellType {
-    fn parse(byte: u8) -> anyhow::Result<Self> {
+    fn parse(byte: u8) -> Result<Self> {
         Ok(match byte {
             0xd => Self::TableLeaf,
             0x5 => Self::TableInterior,
@@ -41,25 +42,29 @@ impl BTreeHeader {
         file.read_exact(&mut b_tree_header)?;
         let flag = BTreeCellType::parse(b_tree_header[0]).unwrap();
 
-        let right_most_pointer = if flag == BTreeCellType::TableInterior {
-            let mut buffer = [0; 4];
-            file.read_exact(&mut buffer)?;
-            Some(u32::from_be_bytes(buffer))
-        } else {
-            None
-        };
+        let right_most_pointer =
+            if flag == BTreeCellType::TableInterior || flag == BTreeCellType::IndexInterior {
+                let mut buffer = [0; 4];
+                file.read_exact(&mut buffer)?;
+                Some(u32::from_be_bytes(buffer))
+            } else {
+                None
+            };
+
+        let _cell_content_start = match u16::from_be_bytes([b_tree_header[5], b_tree_header[6]]) {
+            0 => 65536,
+            a => a as u32,
+        } + offset as u32;
 
         let number_tables = u16::from_be_bytes([b_tree_header[3], b_tree_header[4]]);
+
         let cell_pointer = CellPointer::deserialize(file, number_tables, offset)?;
 
         Ok(Self {
             flag,
             _freeblock: Freeblock::parse(b_tree_header[1]),
             number_tables,
-            _cell_content_start: match u16::from_be_bytes([b_tree_header[5], b_tree_header[6]]) {
-                0 => 65536,
-                a => a as u32,
-            },
+            _cell_content_start,
             _fragmented_free_bytes: b_tree_header[7],
             cell_pointer,
             right_most_pointer,
@@ -120,10 +125,10 @@ impl Cells {
         Self { cells }
     }
 
-    pub fn get_all(&self) -> Vec<HashMap<usize, &RecordBodyFormat>> {
+    pub fn get_all(self) -> Vec<HashMap<usize, RecordBodyFormat>> {
         self.cells
             .iter()
-            .map(|cell| cell.record_body_formats.iter().enumerate().collect())
+            .map(|cell| cell.payload.clone().into_iter().enumerate().collect())
             .collect()
     }
     pub fn set_id_row(&mut self, row: usize) {
@@ -137,6 +142,8 @@ impl Cells {
 pub enum BTreeCell {
     InteriorTable(InteriorTableCell),
     TableLeaf(BTreeLeafCell),
+    IndexLeaf(IndexLeaf),
+    IndexInterior(IndexInterior),
 }
 
 impl BTreeCell {
@@ -149,7 +156,8 @@ impl BTreeCell {
                 Self::InteriorTable(InteriorTableCell::deserialize(file)?)
             }
             BTreeCellType::TableLeaf => Self::TableLeaf(BTreeLeafCell::deserialize(file)?),
-            _ => todo!(),
+            BTreeCellType::IndexInterior => Self::IndexInterior(IndexInterior::deserialize(file)?),
+            BTreeCellType::IndexLeaf => Self::IndexLeaf(IndexLeaf::deserialize(file)?),
         })
     }
     pub fn deserialize_cells(
@@ -166,11 +174,140 @@ impl BTreeCell {
 
         Ok(b_tree_cells)
     }
+
+    // returns the cells and header that interior page types are pointing to
+    pub fn traverse_b_tree(
+        &self,
+        file: &mut File,
+        sqlite: &Sqlite,
+    ) -> Result<Option<(BTreeHeader, Vec<BTreeCell>)>> {
+        Ok(Some(match self {
+            BTreeCell::InteriorTable(interior_table) => {
+                sqlite.get_b_tree(file, interior_table.left_child_page as usize)?
+            }
+            BTreeCell::IndexInterior(index_interior) => {
+                sqlite.get_b_tree(file, index_interior.left_child_page as usize)?
+            }
+            BTreeCell::TableLeaf(_) => return Ok(None),
+            BTreeCell::IndexLeaf(_) => return Ok(None),
+        }))
+    }
+}
+#[derive(Debug)]
+pub struct IndexLeaf {
+    pub payload: Vec<RecordBodyFormat>,
+    pub overflow_page: Option<u32>,
+}
+impl IndexLeaf {
+    pub fn deserialize(file: &mut File) -> Result<Self, io::Error> {
+        let record_size = varint_decode_file(file)?.0;
+        let (header_size, len) = varint_decode_file(file)?;
+        let mut read_total = len;
+
+        let mut record_formats: Vec<RecordFormat> = Vec::new();
+
+        while header_size as usize > read_total {
+            let (record_size, len) = varint_decode_file(file)?;
+            read_total += len;
+
+            let record_format = RecordFormat::parse_header(record_size);
+            record_formats.push(record_format)
+        }
+        let mut payload: Vec<RecordBodyFormat> = Vec::new();
+
+        for record in &record_formats {
+            let size = record.size();
+            read_total += size;
+            if read_total > record_size as usize {
+                break;
+            }
+            let mut buffer = vec![0; record.size()];
+            file.read_exact(&mut buffer)?;
+
+            let record_body = RecordBodyFormat::deserialize(record, &buffer);
+            payload.push(record_body);
+        }
+
+        let overflow_page = if read_total < record_size as usize {
+            let mut buffer = [0; 4];
+            file.read_exact(&mut buffer)?;
+            let overflow_page = u32::from_be_bytes(buffer);
+
+            Some(overflow_page)
+        } else {
+            None
+        };
+
+        Ok(Self {
+            payload,
+            overflow_page,
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct IndexInterior {
+    pub left_child_page: u32,
+    pub payload: Vec<RecordBodyFormat>,
+    pub overflow_page: Option<u32>,
+}
+impl IndexInterior {
+    pub fn deserialize(file: &mut File) -> Result<Self, io::Error> {
+        let mut buffer = [0; 4];
+        file.read_exact(&mut buffer)?;
+        let left_child_page = u32::from_be_bytes(buffer);
+
+        let record_size = varint_decode_file(file)?.0;
+
+        let mut record_formats: Vec<RecordFormat> = Vec::new();
+
+        let (header_size, len) = varint_decode_file(file)?;
+        let mut read_total = len;
+
+        while header_size as usize > read_total {
+            let (record_size, len) = varint_decode_file(file)?;
+            read_total += len;
+
+            let record_format = RecordFormat::parse_header(record_size);
+            record_formats.push(record_format)
+        }
+        let mut payload: Vec<RecordBodyFormat> = Vec::new();
+
+        for record in &record_formats {
+            let size = record.size();
+            read_total += size;
+            if read_total > record_size as usize {
+                break;
+            }
+            let mut buffer = vec![0; record.size()];
+            file.read_exact(&mut buffer)?;
+
+            let record_body = RecordBodyFormat::deserialize(record, &buffer);
+            payload.push(record_body);
+        }
+
+        let overflow_page = if read_total < record_size as usize {
+            let mut buffer = [0; 4];
+            file.read_exact(&mut buffer)?;
+            let overflow_page = u32::from_be_bytes(buffer);
+            eprintln!("Overflow: {overflow_page}");
+
+            Some(overflow_page)
+        } else {
+            None
+        };
+
+        Ok(Self {
+            left_child_page,
+            payload,
+            overflow_page,
+        })
+    }
 }
 
 #[derive(Debug)]
 pub struct InteriorTableCell {
-    _row_id: u64,
+    pub row_id: u64,
     pub left_child_page: u32,
 }
 
@@ -180,10 +317,10 @@ impl InteriorTableCell {
         file.read_exact(&mut buffer)?;
         let left_child_page = u32::from_be_bytes(buffer);
 
-        let _row_id = varint_decode_file(file)?.0;
+        let row_id = varint_decode_file(file)?.0;
 
         Ok(Self {
-            _row_id,
+            row_id,
             left_child_page,
         })
     }
@@ -191,19 +328,19 @@ impl InteriorTableCell {
 
 #[derive(Debug)]
 pub struct BTreeLeafCell {
-    row_id: u64,
-    pub record_body_formats: Vec<RecordBodyFormat>,
-    _overflow_page: Option<u32>,
+    pub row_id: u64,
+    pub payload: Vec<RecordBodyFormat>,
+    pub overflow_page: Option<u32>,
 }
 
 impl BTreeLeafCell {
     pub fn deserialize(file: &mut File) -> Result<Self, io::Error> {
         let record_size = varint_decode_file(file)?.0;
 
-        let mut buffer = vec![0; record_size as usize];
-        file.read_exact(&mut buffer)?;
-
-        file.seek(SeekFrom::Current(-(record_size as i64)))?;
+        // let mut buffer = vec![0; record_size as usize];
+        // file.read_exact(&mut buffer)?;
+        //
+        // file.seek(SeekFrom::Current(-(record_size as i64)))?;
 
         let row_id = varint_decode_file(file)?.0;
 
@@ -221,7 +358,7 @@ impl BTreeLeafCell {
             record_formats.push(record_format)
         }
 
-        let mut record_body_formats: Vec<RecordBodyFormat> = Vec::new();
+        let mut payload: Vec<RecordBodyFormat> = Vec::new();
 
         for record in &record_formats {
             let size = record.size();
@@ -233,13 +370,13 @@ impl BTreeLeafCell {
             file.read_exact(&mut buffer)?;
 
             let record_body = RecordBodyFormat::deserialize(record, &buffer);
-            record_body_formats.push(record_body);
+            payload.push(record_body);
         }
         let overflow_page = if read_total < record_size as usize {
             let mut buffer = [0; 4];
             file.read_exact(&mut buffer)?;
             let overflow_page = u32::from_be_bytes(buffer);
-            eprintln!("{overflow_page}");
+            eprintln!("Overflow: {overflow_page}");
 
             Some(overflow_page)
         } else {
@@ -248,12 +385,12 @@ impl BTreeLeafCell {
 
         Ok(Self {
             row_id,
-            record_body_formats,
-            _overflow_page: overflow_page,
+            payload,
+            overflow_page,
         })
     }
 
     fn set_id(&mut self, row: usize) {
-        self.record_body_formats[row] = RecordBodyFormat::Int64(self.row_id as i64);
+        self.payload[row] = RecordBodyFormat::Int64(self.row_id as i64);
     }
 }

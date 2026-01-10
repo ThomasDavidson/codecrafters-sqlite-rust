@@ -1,46 +1,71 @@
 use crate::b_tree::BTreeLeafCell;
 use crate::sql::Sql;
-use anyhow::bail;
+use anyhow::{Result, bail};
 use std::fmt::Formatter;
 use std::fs::File;
 use std::io::prelude::*;
 use std::ops::Rem;
 use std::{fmt, io};
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum SchemaType {
+    Index,
+    Table,
+}
+impl SchemaType {
+    fn parse(text: &str) -> Self {
+        match text.to_ascii_lowercase().as_str() {
+            "index" => Self::Index,
+            "table" => Self::Table,
+            _ => panic!("{text:?}"),
+        }
+    }
+}
 #[derive(Debug, Clone)]
 pub struct Schema {
-    _sqlite_type: String,
+    pub schema_type: SchemaType,
     pub name: String,
-    _tbl_name: String,
-    pub root_page: i8,
-    _sql_text: String,
+    pub table_name: String,
+    pub root_page: u64,
     pub sql: Sql,
+    rows: Vec<String>,
 }
+
 impl Schema {
     pub fn deserialize(file: &mut File) -> Result<Self, io::Error> {
-        let contents = BTreeLeafCell::deserialize(file)?.record_body_formats;
+        let contents = BTreeLeafCell::deserialize(file)?.payload;
+
+        let schema_type = SchemaType::parse(contents[0].as_str().unwrap());
 
         if contents.len() != 5 {
             panic!("{contents:?}{}", contents.len())
         }
 
-        let RecordBodyFormat::Int8(root_page) = contents[3] else {
-            panic!()
+        let Ok(root_page) = contents[3].as_u64() else {
+            panic!("{contents:X?}")
         };
 
         let sql_text = contents[4].to_string();
 
         let sql = Sql::deserialize(sql_text.as_str());
 
+        let name = contents[1].to_string();
+
+        let rows = sql.get_row_names().unwrap();
+
         Ok(Self {
-            _sqlite_type: contents[0].to_string(),
-            name: contents[1].to_string(),
-            _tbl_name: contents[2].to_string(),
+            schema_type,
+            name,
+            table_name: contents[2].to_string(),
             root_page,
-            _sql_text: sql_text,
             sql,
+            rows,
         })
     }
+    pub fn contains_row(&self, find_row: &str) -> bool {
+        self.rows.iter().any(|row| row == find_row)
+    }
+
     pub fn internal(&self) -> bool {
         self.name.starts_with("sqlite_")
     }
@@ -100,7 +125,7 @@ impl RecordFormat {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum RecordBodyFormat {
     Int8(i8),
     Int16(i16),
@@ -148,11 +173,22 @@ impl RecordBodyFormat {
             RecordFormat::Internal => panic!("{record_header_format:?}"),
         }
     }
-    pub fn as_str(&self) -> anyhow::Result<&str> {
+    pub fn as_str(&self) -> Result<&str> {
         match self {
             Self::String(str) => Ok(str),
             _ => bail!("Not string"),
         }
+    }
+    pub fn as_u64(&self) -> Result<u64> {
+        Ok(match self {
+            Self::Int8(i) => (*i).try_into()?,
+            Self::Int16(i) => (*i).try_into()?,
+            Self::Int24(i) => (*i).try_into()?,
+            Self::Int32(i) => (*i).try_into()?,
+            Self::Int48(i) => (*i).try_into()?,
+            Self::Int64(i) => (*i).try_into()?,
+            _ => bail!("Not number"),
+        })
     }
 }
 impl fmt::Display for RecordBodyFormat {

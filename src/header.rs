@@ -31,8 +31,4 @@ impl Header {
             freelist_page_amount: u32::from_be_bytes(header[36..40].try_into().unwrap()),
         })
     }
-    pub fn freelist_range(&self) -> Range<usize> {
-        (self.first_freelist_trunk_page as usize)
-            ..((self.first_freelist_trunk_page + self.freelist_page_amount) as usize)
-    }
 }

@@ -1,5 +1,4 @@
 use crate::Sqlite;
-use crate::b_tree::Cells;
 use crate::record::{RecordBodyFormat, Schema};
 use anyhow::{Error, Result, bail};
 use regex::Regex;
@@ -7,15 +6,21 @@ use std::cmp::PartialEq;
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::rc::Rc;
+use std::time::Instant;
 
 #[derive(Debug, Clone)]
-pub struct Sql {
-    pub sql_tokens: Vec<SqlToken>,
+pub enum Sql {
+    Command(Vec<SqlToken>),
 }
 
 impl Sql {
     pub fn deserialize(text: &str) -> Self {
-        let strip_string = text.chars().filter(|c| !c.is_control()).collect::<String>();
+        let strip_string = text
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect::<String>();
+
+        let strip_string = strip_string.replace("  ", " ");
         let text = strip_string.as_str();
 
         let regex = Regex::new(r#"((?:[\w*]+|, | = | *\(.*\)|".*"|'.*')+)"#).unwrap();
@@ -27,74 +32,164 @@ impl Sql {
 
         let sql_tokens = SqlToken::parse_multi(&mut keywords.into());
 
-        Self { sql_tokens }
+        Self::Command(sql_tokens)
+    }
+    fn sql_tokens(&self) -> &[SqlToken] {
+        match self {
+            Self::Command(sql_tokens) => sql_tokens,
+        }
     }
 
-    pub fn get_rows(&self) -> Result<Vec<Row>> {
-        let Some(token) = self
-            .sql_tokens
+    fn required_rows(&self) -> Vec<String> {
+        self.sql_tokens()
             .iter()
-            .find(|token| token.keyword() == SqlKeyword::Create)
+            .flat_map(SqlToken::get_required_row)
+            .collect()
+    }
+
+    pub fn get_row_names(&self) -> Result<Vec<String>> {
+        let SqlToken::Complex {
+            sql_keyword: _,
+            inner,
+        } = &self.sql_tokens()[0]
         else {
-            bail!("Rows not found");
+            bail!("Sql keyword has wrong type: {self:?}");
         };
 
-        token.rows()
+        let rows = match &**inner {
+            SqlToken::Table { _name: _, rows } => rows.iter().map(|row| row.name.clone()).collect(),
+            SqlToken::Literal {
+                sql_keyword: SqlKeyword::Index,
+                ..
+            } => {
+                let SqlToken::Array {
+                    sql_keyword: SqlKeyword::On,
+                    strings,
+                } = &self.sql_tokens()[1]
+                else {
+                    bail!("Sql keyword has wrong type: {self:?}");
+                };
+                let row_name = &strings[1..];
+                row_name.to_vec()
+            }
+            _ => bail!("Sql keyword has wrong type: {self:?}"),
+        };
+
+        Ok(rows)
     }
-    pub fn _row_count(&self) -> usize {
-        self.sql_tokens
-            .iter()
-            .find(|token| token.keyword() == SqlKeyword::Create)
-            .unwrap()
-            .rows()
-            .unwrap()
-            .len()
+    pub fn get_rows(&self, sqlite: &Sqlite) -> Result<Vec<Row>> {
+        let SqlToken::Complex {
+            sql_keyword: _,
+            inner,
+        } = &self.sql_tokens()[0]
+        else {
+            bail!("Sql keyword has wrong type: {self:?}");
+        };
+
+        let rows = match &**inner {
+            SqlToken::Table { _name: _, rows } => rows.to_owned(),
+            SqlToken::Literal {
+                sql_keyword: SqlKeyword::Index,
+                ..
+            } => {
+                let SqlToken::Array {
+                    sql_keyword: SqlKeyword::On,
+                    strings,
+                } = &self.sql_tokens()[1]
+                else {
+                    bail!("Sql keyword has wrong type: {self:?}");
+                };
+                let table_name = &strings[0];
+                let row_name = &strings[1..];
+
+                let (schema, _) = sqlite.get_schema(table_name, None)?;
+                let rows = schema.sql.get_rows(sqlite)?;
+
+                let mut select_rows: Vec<Row> = rows
+                    .iter()
+                    .filter(|row| row_name.contains(&row.name))
+                    .cloned()
+                    .collect();
+
+                select_rows.append(
+                    &mut rows
+                        .into_iter()
+                        .filter(|row| row.sql_keywords.contains(&SqlKeyword::Primary))
+                        .collect(),
+                );
+
+                select_rows
+            }
+            _ => bail!("Sql keyword has wrong type: {self:?}"),
+        };
+
+        Ok(rows)
     }
 
     pub fn execute(&self, sqlite: &Sqlite, file: &mut File) -> Result<(), Error> {
-        let mut cells: Option<Cells>;
-        let mut output: Vec<HashMap<usize, &RecordBodyFormat>> = Vec::new();
+        let mut output: Vec<HashMap<usize, RecordBodyFormat>> = Vec::new();
         let mut table_schema: Option<&Schema> = None;
+        let mut rows: Vec<Row> = Vec::new();
         let mut output_select: Vec<usize> = Vec::new();
         let mut output_count: bool = false;
 
-        let order: Vec<usize> = match (self.sql_tokens[0].keyword(), self.sql_tokens.len()) {
+        let required_rows = self.required_rows();
+
+        let order: Vec<usize> = match (self.sql_tokens()[0].keyword(), self.sql_tokens().len()) {
             (SqlKeyword::Select, 2) => [1, 0].to_vec(),
             (SqlKeyword::Select, 3) => [1, 2, 0].to_vec(),
             _ => bail!("Not implemented: {self:?}"),
         };
 
         for i in order {
-            match &self.sql_tokens[i] {
+            let now = Instant::now();
+            eprintln!(
+                "SqlKeyword::{:?}, num: {}",
+                self.sql_tokens()[i].keyword(),
+                output.len(),
+            );
+            match &self.sql_tokens()[i] {
                 SqlToken::Literal {
                     sql_keyword: SqlKeyword::From,
                     string: table,
                 } => {
-                    let schema = sqlite.get_schema(table)?;
+                    let (schema, is_index) = sqlite.get_schema(table, Some(&required_rows))?;
+
+                    eprintln!("is_index: {is_index}, {:?}", now.elapsed());
                     table_schema = Some(schema);
-
-                    let mut schema_cells =
-                        sqlite.read_cells_from_file(file, schema.root_page as usize)?;
-
-                    let rows = schema.sql.get_rows()?;
-                    if let Some(id_pos) = get_rows_pos(&rows, "id") {
-                        schema_cells.set_id_row(id_pos)
-                    };
-
-                    cells = Some(schema_cells);
-                    output = cells.as_ref().unwrap().get_all();
+                    rows = schema.sql.get_rows(sqlite)?;
+                    eprintln!("get_rows: {:?}", now.elapsed());
                 }
                 SqlToken::Literal {
                     sql_keyword: SqlKeyword::Select,
                     string: select_row,
                 } => {
-                    let Some(schema) = table_schema else { panic!() };
-                    let rows = schema.sql.get_rows()?;
+                    let Some(schema) = table_schema else {
+                        panic!()
+                    };
 
-                    let Some(find) = get_rows_pos(&rows, select_row) else {
-                        eprintln!("{schema:#?}");
-                        eprintln!("{rows:#?}");
-                        bail!("Row does not exist {select_row:?}");
+                    if output.is_empty() {
+                        eprintln!("Empty output");
+                        panic!();
+                        output = sqlite
+                            .read_cells_from_file(file, schema.root_page as usize, None)?
+                            .get_all();
+                    };
+
+                    let find = match get_rows_pos(&rows, select_row) {
+                        Some(find) => find,
+                        None => {
+                            eprintln!("Missing Cells");
+                            sqlite.append_cell_with_row(
+                                &mut output,
+                                &mut rows,
+                                schema,
+                                select_row,
+                                file,
+                            )?;
+
+                            get_rows_pos(&rows, select_row).unwrap()
+                        }
                     };
 
                     output_select = vec![find];
@@ -104,14 +199,32 @@ impl Sql {
                     strings: select_rows,
                 } => {
                     let Some(schema) = table_schema else { panic!() };
-                    let rows = schema.sql.get_rows()?;
+                    if output.is_empty() {
+                        panic!();
+                        eprintln!("Empty output");
+                        output = sqlite
+                            .read_cells_from_file(file, schema.root_page as usize, None)?
+                            .get_all();
+                    };
+                    // eprintln!("{output:?}");
+
                     let mut positions: Vec<usize> = Vec::new();
 
                     for select_row in select_rows {
-                        let Some(find) = get_rows_pos(&rows, select_row) else {
-                            eprintln!("{schema:#?}");
-                            eprintln!("{rows:#?}");
-                            bail!("Row does not exist {select_row:?}");
+                        let find = match get_rows_pos(&rows, select_row) {
+                            Some(find) => find,
+                            None => {
+                                eprintln!("Missing Cells");
+                                sqlite.append_cell_with_row(
+                                    &mut output,
+                                    &mut rows,
+                                    schema,
+                                    select_row,
+                                    file,
+                                )?;
+
+                                get_rows_pos(&rows, select_row).unwrap()
+                            }
                         };
 
                         positions.push(find)
@@ -122,9 +235,9 @@ impl Sql {
                     sql_keyword: SqlKeyword::Where,
                     strings: condition,
                 } => {
+                    eprintln!("Where");
                     let Some(schema) = table_schema else { panic!() };
 
-                    let rows = schema.sql.get_rows()?;
                     if condition.len() != 3 {
                         bail!("Not implemented, {condition:?}")
                     }
@@ -132,17 +245,13 @@ impl Sql {
                         bail!("Row not found")
                     };
 
-                    output.retain(|cell| {
-                        let Ok(cond): Result<&str> = cell.get(&select_row).unwrap().as_str() else {
-                            return false;
-                        };
-
-                        match condition[1].as_str() {
-                            "=" => cond == condition[2],
-                            "!=" => cond != condition[2],
-                            _ => panic!("Not implemented"),
-                        }
-                    });
+                    output = sqlite
+                        .read_cells_from_file(
+                            file,
+                            schema.root_page as usize,
+                            Some((select_row, condition[2].as_str(), condition[1].as_str())),
+                        )?
+                        .get_all();
                 }
                 SqlToken::Complex {
                     sql_keyword: SqlKeyword::Select,
@@ -153,10 +262,22 @@ impl Sql {
                         string: "*".to_string(),
                     }) =>
                 {
+                    let Some(schema) = table_schema else { panic!() };
+                    if output.is_empty() {
+                        output = sqlite
+                            .read_cells_from_file(file, schema.root_page as usize, None)?
+                            .get_all();
+                    };
+
                     output_count = true
                 }
-                _ => bail!("Not implemented: {:?}", &self.sql_tokens[i]),
+                _ => bail!("Not implemented: {:?}", &self.sql_tokens()[i]),
             }
+            eprintln!(
+                "End: SqlKeyword::{:?}: {:?}",
+                self.sql_tokens()[i].keyword(),
+                now.elapsed()
+            );
         }
 
         if output_count {
@@ -209,6 +330,23 @@ pub enum SqlToken {
     },
 }
 impl SqlToken {
+    fn get_required_row(&self) -> Vec<String> {
+        match self {
+            SqlToken::Literal {
+                sql_keyword: SqlKeyword::Select,
+                string: select_row,
+            } => vec![select_row.to_string()],
+            SqlToken::Array {
+                sql_keyword: SqlKeyword::Select,
+                strings: select_rows,
+            } => select_rows.to_owned(),
+            SqlToken::Array {
+                sql_keyword: SqlKeyword::Where,
+                strings: condition,
+            } => vec![condition[0].to_string()],
+            _ => Vec::new(),
+        }
+    }
     fn parse_multi(iter: &mut VecDeque<&str>) -> Vec<Self> {
         let mut ret = Vec::new();
 
@@ -226,7 +364,7 @@ impl SqlToken {
         let text2 = iter.pop_front()?;
         let secondary_keyword = SqlKeyword::parse(text2);
 
-        let regex = Regex::new(r#""(.*)"|'(.*)'|([\w!=*]+)"#).unwrap();
+        let regex = Regex::new(r#""([^"]*)"|'([^']*)'|([\w!=*]+)"#).unwrap();
         let text2_tokens: Vec<&str> = regex
             .captures_iter(text2)
             .map(|c| c.extract())
@@ -234,6 +372,11 @@ impl SqlToken {
             .collect();
         let text2_tokens_count = text2_tokens.len();
 
+        // eprintln!(
+        //     "PRIMARY: {:?}, TEXT: {:?}, SECONDARY_KEYWORD: {:?}, TEXT2: {:?}, TEXT2_TOKENS_COUNT: {:?}",
+        //     primary, text, secondary_keyword, text2, text2_tokens_count
+        // );
+        //
         let new = match (primary, text, secondary_keyword, text2, text2_tokens_count) {
             (Some(sql_keyword), _, None, string, 1) => Self::Literal {
                 sql_keyword,
@@ -288,28 +431,13 @@ impl SqlToken {
             Self::Array { sql_keyword, .. } => sql_keyword.clone(),
         }
     }
-    fn rows(&self) -> Result<Vec<Row>> {
-        let Self::Complex {
-            sql_keyword: _,
-            inner,
-        } = self
-        else {
-            bail!("Sql keyword has wrong type");
-        };
-
-        let Self::Table { _name: _, rows } = &**inner else {
-            bail!("Sql keyword has wrong type");
-        };
-
-        Ok(rows.to_owned())
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
     pub name: String,
     _sql_type: SqlType,
-    _sql_keywords: Vec<SqlKeyword>,
+    pub(crate) sql_keywords: Vec<SqlKeyword>,
 }
 impl Row {
     fn parse(str: &str) -> Self {
@@ -318,6 +446,9 @@ impl Row {
         let mut sql_keywords = Vec::new();
 
         for str in str.split(" ") {
+            if str.is_empty() {
+                continue;
+            }
             if let Some(sql) = SqlKeyword::parse(str) {
                 sql_keywords.push(sql);
             } else if let Some(sql) = SqlType::parse(str) {
@@ -329,13 +460,13 @@ impl Row {
 
         Self {
             name,
-            _sql_keywords: sql_keywords,
+            sql_keywords,
             _sql_type: sql_type,
         }
     }
 }
 
-fn get_rows_pos(rows: &[Row], select_row: &str) -> Option<usize> {
+pub fn get_rows_pos(rows: &[Row], select_row: &str) -> Option<usize> {
     let (pos, _row) = rows
         .iter()
         .enumerate()
@@ -375,6 +506,8 @@ pub enum SqlKeyword {
     Not,
     Null,
     Count,
+    Index,
+    On,
 }
 impl SqlKeyword {
     fn parse(str: &str) -> Option<Self> {
@@ -392,7 +525,28 @@ impl SqlKeyword {
             "not" => Self::Not,
             "null" => Self::Null,
             "count" => Self::Count,
+            "index" => Self::Index,
+            "on" => Self::On,
             _ => return None,
         })
+    }
+}
+
+pub fn check_condition(
+    values: &[RecordBodyFormat],
+    (row, condition, operator): (usize, &str, &str),
+) -> bool {
+    // eprintln!();
+    // eprintln!("{values:?}");
+    // eprintln!("{}, {}, {}", row, condition, operator);
+    // eprintln!();
+
+    let Ok(cond): Result<&str> = values[row].as_str() else {
+        return false;
+    };
+    match operator {
+        "=" => cond == condition,
+        "!=" => cond != condition,
+        _ => panic!("Not implemented"),
     }
 }
