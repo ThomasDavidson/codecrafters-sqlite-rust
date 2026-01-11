@@ -1,6 +1,7 @@
 use crate::record::{RecordBodyFormat, RecordFormat, varint_decode_file};
+use crate::sql::check_condition;
 use anyhow::{Result, bail};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::io::SeekFrom;
 use std::io::prelude::*;
@@ -72,6 +73,21 @@ impl BTreeHeader {
     pub fn cell_pointers(&self) -> &[u64] {
         &self.cell_pointer.pointers
     }
+    pub fn read_header_from_file<T: Read + Seek>(
+        file: &mut T,
+        root: usize,
+        page_size: u64,
+    ) -> Result<BTreeHeader, io::Error> {
+        let (page_offset, cell_offset) = if root == 0 {
+            (100, 0)
+        } else {
+            let offset = page_size * (root - 1) as u64;
+            (offset, offset)
+        };
+        file.seek(SeekFrom::Start(page_offset))?;
+
+        BTreeHeader::deserialize(file, cell_offset)
+    }
 }
 
 #[derive(Debug)]
@@ -133,6 +149,104 @@ impl Cells {
         for cell in self.cells.iter_mut() {
             cell.set_id(row)
         }
+    }
+    pub fn read_cells_from_file<T: Read + Seek>(
+        page_size: u64,
+        file: &mut T,
+        root: usize,
+        condition: Option<(usize, &str, &str)>,
+    ) -> Result<Self> {
+        let header: BTreeHeader = BTreeHeader::read_header_from_file(file, root, page_size)?;
+
+        let mut headers: VecDeque<(BTreeHeader, u64)> = vec![(header, root as u64)].into();
+
+        let mut conditional_root: u64 = u64::MAX;
+
+        let mut ret = Cells::new(Vec::new());
+
+        while let Some((header, root)) = headers.pop_front() {
+            let cells = BTreeCell::deserialize_cells(file, &header)?;
+
+            // eprintln!("{header:#X?}");
+            for cell in cells {
+                // eprintln!("{root}\t{:#?}", cell);
+                match cell {
+                    BTreeCell::TableLeaf(table_leaf) => {
+                        if let Some(condition) = condition
+                            && !check_condition(&table_leaf.payload, condition)
+                        {
+                            continue;
+                        }
+
+                        ret.cells.push(table_leaf);
+                    }
+                    BTreeCell::IndexLeaf(index_leaf) => {
+                        if let Some(condition) = condition
+                            && !check_condition(&index_leaf.payload, condition)
+                        {
+                            if root > conditional_root || ret.cells.len() > 1 {
+                                return Ok(ret);
+                            }
+                            continue;
+                        }
+
+                        let table_leaf = BTreeLeafCell {
+                            row_id: 0,
+                            payload: index_leaf.payload,
+                            overflow_page: index_leaf.overflow_page,
+                        };
+                        ret.cells.push(table_leaf);
+                    }
+                    BTreeCell::InteriorTable(interior_table) => {
+                        headers.push_back((
+                            BTreeHeader::read_header_from_file(
+                                file,
+                                interior_table.left_child_page as usize,
+                                page_size,
+                            )?,
+                            interior_table.left_child_page as u64,
+                        ));
+                    }
+                    BTreeCell::IndexInterior(index_interior) => {
+                        headers.push_back((
+                            BTreeHeader::read_header_from_file(
+                                file,
+                                index_interior.left_child_page as usize,
+                                page_size,
+                            )?,
+                            index_interior.left_child_page as u64,
+                        ));
+
+                        if let Some(condition) = condition
+                            && !check_condition(&index_interior.payload, condition)
+                        {
+                            if !ret.cells.is_empty() {
+                                break;
+                            }
+                            continue;
+                        }
+
+                        conditional_root = index_interior.left_child_page as u64;
+                        headers.retain(|(_, root)| *root >= index_interior.left_child_page as u64);
+
+                        let table_leaf = BTreeLeafCell {
+                            row_id: 0,
+                            payload: index_interior.payload,
+                            overflow_page: index_interior.overflow_page,
+                        };
+                        ret.cells.push(table_leaf);
+                    }
+                }
+            }
+
+            if let Some(right_leaf) = header.right_most_pointer {
+                let header =
+                    BTreeHeader::read_header_from_file(file, right_leaf as usize, page_size)?;
+                headers.push_back((header, right_leaf as u64));
+            }
+        }
+
+        Ok(ret)
     }
 }
 
@@ -271,6 +385,14 @@ impl BTreeCell {
             BTreeCell::IndexInterior(_) => BTreeCellType::IndexInterior,
             BTreeCell::TableLeaf(_) => BTreeCellType::TableLeaf,
             BTreeCell::IndexLeaf(_) => BTreeCellType::IndexLeaf,
+        }
+    }
+    pub fn left_child(&self) -> Option<u32> {
+        match self {
+            BTreeCell::InteriorTable(interior) => Some(interior.left_child_page),
+            BTreeCell::IndexInterior(interior) => Some(interior.left_child_page),
+            BTreeCell::TableLeaf(_) => None,
+            BTreeCell::IndexLeaf(_) => None,
         }
     }
 }

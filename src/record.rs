@@ -1,4 +1,3 @@
-use crate::b_tree::{BTreeCell, BTreeCellType};
 use crate::sql::Sql;
 use anyhow::{Result, bail};
 use std::fmt::Formatter;
@@ -10,12 +9,14 @@ use std::{fmt, io};
 pub enum SchemaType {
     Index,
     Table,
+    View,
 }
 impl SchemaType {
     fn parse(text: &str) -> Self {
         match text.to_ascii_lowercase().as_str() {
             "index" => Self::Index,
             "table" => Self::Table,
+            "view" => Self::View,
             _ => panic!("{text:?}"),
         }
     }
@@ -31,14 +32,12 @@ pub struct Schema {
 }
 
 impl Schema {
-    pub fn deserialize<T: Read>(file: &mut T) -> Result<Self> {
-        let BTreeCell::TableLeaf(cell) = BTreeCell::deserialize(file, &BTreeCellType::TableLeaf)?
-        else {
-            bail!("Wrong cell type")
-        };
-        let contents = cell.payload;
+    pub fn deserialize(contents: Vec<RecordBodyFormat>) -> Result<Self> {
+        if contents.is_empty() {
+            bail!("");
+        }
 
-        let schema_type = SchemaType::parse(contents[0].as_str().unwrap());
+        let schema_type = SchemaType::parse(contents[0].as_str()?);
 
         if contents.len() != 5 {
             panic!("{contents:?}{}", contents.len())
@@ -54,7 +53,7 @@ impl Schema {
 
         let name = contents[1].to_string();
 
-        let rows = sql.get_row_names().unwrap();
+        let rows = sql.get_row_names()?;
 
         Ok(Self {
             schema_type,
@@ -190,6 +189,8 @@ impl RecordBodyFormat {
             Self::Int32(i) => (*i).try_into()?,
             Self::Int48(i) => (*i).try_into()?,
             Self::Int64(i) => (*i).try_into()?,
+            Self::One => 1,
+            Self::Zero => 0,
             _ => bail!("Not number"),
         })
     }

@@ -3,16 +3,15 @@ mod header;
 use header::Header;
 use std::collections::{HashMap, VecDeque};
 mod b_tree;
-use b_tree::{BTreeCell, BTreeHeader, BTreeLeafCell, Cells};
+use b_tree::{BTreeCell, BTreeHeader, Cells};
 mod record;
 use record::{Schema, SchemaType};
 mod sql;
-use sql::{Row, Sql, SqlKeyword, check_condition, get_rows_pos};
+use sql::{Row, Sql, SqlKeyword, get_rows_pos};
 
 use crate::record::RecordBodyFormat;
 use anyhow::{Result, bail};
 use std::fs::File;
-use std::io;
 use std::io::prelude::*;
 use std::io::{BufReader, SeekFrom};
 use std::time::Instant;
@@ -30,14 +29,12 @@ impl Sqlite {
 
         let schema_header = BTreeHeader::deserialize(file, 0)?;
 
-        let schemas: Vec<Schema> = schema_header
-            .cell_pointer
-            .pointers
-            .iter()
-            .map(|pointer| {
-                file.seek(SeekFrom::Start(*pointer))?;
-                Schema::deserialize(file)
-            })
+        let cells = Cells::read_cells_from_file(header.page_size as u64, file, 0, None)?;
+
+        let schemas: Vec<Schema> = cells
+            .cells
+            .into_iter()
+            .map(|btree| Schema::deserialize(btree.payload))
             .collect::<Result<Vec<Schema>>>()?;
 
         Ok(Self {
@@ -47,19 +44,10 @@ impl Sqlite {
         })
     }
 
-    fn read_header_from_file<T: Read + Seek>(
-        &self,
-        file: &mut T,
-        root: usize,
-    ) -> Result<BTreeHeader, io::Error> {
-        let page_offset = self.header.page_size as u64 * (root - 1) as u64;
-        file.seek(SeekFrom::Start(page_offset))?;
-
-        BTreeHeader::deserialize(file, page_offset)
-    }
-
     fn get_b_tree(&self, file: &mut File, root: usize) -> Result<(BTreeHeader, Vec<BTreeCell>)> {
-        let Ok(header) = self.read_header_from_file(file, root) else {
+        let Ok(header) =
+            BTreeHeader::read_header_from_file(file, root, self.header.page_size as u64)
+        else {
             bail!("deserialize error")
         };
 
@@ -69,7 +57,6 @@ impl Sqlite {
     }
 
     fn get_schema(&self, table: &str, index_rows: Option<&Vec<String>>) -> Result<(&Schema, bool)> {
-        // eprintln!("{:#?}", self.schema);
         if let Some(index_rows) = index_rows
             && let Some(schema) = self.schema.1.iter().find(|schema| {
                 schema.table_name == table
@@ -104,7 +91,6 @@ impl Sqlite {
             bail!("No primary row")
         };
 
-        // eprintln!("{schema:?}");
         let full_schema: &Schema = if schema.schema_type == SchemaType::Index {
             self.get_schema(&schema.table_name, None)?.0
         } else {
@@ -150,8 +136,11 @@ impl Sqlite {
             schema
         };
 
-        let header: BTreeHeader =
-            self.read_header_from_file(file, full_schema.root_page as usize)?;
+        let header: BTreeHeader = BTreeHeader::read_header_from_file(
+            file,
+            full_schema.root_page as usize,
+            self.header.page_size as u64,
+        )?;
 
         let mut headers: VecDeque<(BTreeHeader, u64)> =
             vec![(header, full_schema.root_page)].into();
@@ -197,9 +186,10 @@ impl Sqlite {
                         }
                         BTreeCell::InteriorTable(interior_table) => {
                             let new_header = (
-                                self.read_header_from_file(
+                                BTreeHeader::read_header_from_file(
                                     file,
                                     interior_table.left_child_page as usize,
+                                    self.header.page_size as u64,
                                 )?,
                                 interior_table.left_child_page as u64,
                             );
@@ -213,7 +203,11 @@ impl Sqlite {
                     }
                 }
             } else if let Some(right_leaf) = header.right_most_pointer {
-                let header = self.read_header_from_file(file, right_leaf as usize)?;
+                let header = BTreeHeader::read_header_from_file(
+                    file,
+                    right_leaf as usize,
+                    self.header.page_size as u64,
+                )?;
 
                 if largest_id > id {
                     headers.push_back((header, right_leaf as u64));
@@ -224,103 +218,6 @@ impl Sqlite {
         }
 
         bail!("Id not found")
-    }
-
-    fn read_cells_from_file<T: Read + Seek>(
-        &self,
-        file: &mut T,
-        root: usize,
-        condition: Option<(usize, &str, &str)>,
-    ) -> Result<Cells> {
-        eprintln!("{:?}", condition);
-
-        let header: BTreeHeader = self.read_header_from_file(file, root)?;
-        let mut headers: VecDeque<(BTreeHeader, u64)> = vec![(header, root as u64)].into();
-
-        let mut conditional_root: u64 = u64::MAX;
-
-        let mut ret = Cells::new(Vec::new());
-
-        while let Some((header, root)) = headers.pop_front() {
-            let cells = BTreeCell::deserialize_cells(file, &header)?;
-
-            // eprintln!("{header:?}");
-            for cell in cells {
-                // eprintln!("{root}\t{:?}", cell);
-                match cell {
-                    BTreeCell::TableLeaf(table_leaf) => {
-                        if let Some(condition) = condition
-                            && !check_condition(&table_leaf.payload, condition)
-                        {
-                            continue;
-                        }
-
-                        ret.cells.push(table_leaf);
-                    }
-                    BTreeCell::IndexLeaf(index_leaf) => {
-                        if let Some(condition) = condition
-                            && !check_condition(&index_leaf.payload, condition)
-                        {
-                            if root > conditional_root || ret.cells.len() > 1 {
-                                return Ok(ret);
-                            }
-                            continue;
-                        }
-
-                        let table_leaf = BTreeLeafCell {
-                            row_id: 0,
-                            payload: index_leaf.payload,
-                            overflow_page: index_leaf.overflow_page,
-                        };
-                        ret.cells.push(table_leaf);
-                    }
-                    BTreeCell::InteriorTable(interior_table) => {
-                        headers.push_back((
-                            self.read_header_from_file(
-                                file,
-                                interior_table.left_child_page as usize,
-                            )?,
-                            interior_table.left_child_page as u64,
-                        ));
-                    }
-                    BTreeCell::IndexInterior(index_interior) => {
-                        headers.push_back((
-                            self.read_header_from_file(
-                                file,
-                                index_interior.left_child_page as usize,
-                            )?,
-                            index_interior.left_child_page as u64,
-                        ));
-
-                        if let Some(condition) = condition
-                            && !check_condition(&index_interior.payload, condition)
-                        {
-                            if !ret.cells.is_empty() {
-                                break;
-                            }
-                            continue;
-                        }
-
-                        conditional_root = index_interior.left_child_page as u64;
-                        headers.retain(|(_, root)| *root >= index_interior.left_child_page as u64);
-
-                        let table_leaf = BTreeLeafCell {
-                            row_id: 0,
-                            payload: index_interior.payload,
-                            overflow_page: index_interior.overflow_page,
-                        };
-                        ret.cells.push(table_leaf);
-                    }
-                }
-            }
-
-            if let Some(right_leaf) = header.right_most_pointer {
-                let header = self.read_header_from_file(file, right_leaf as usize)?;
-                headers.push_back((header, right_leaf as u64));
-            }
-        }
-
-        Ok(ret)
     }
 }
 

@@ -1,4 +1,5 @@
 use crate::Sqlite;
+use crate::b_tree::Cells;
 use crate::record::{RecordBodyFormat, Schema};
 use anyhow::{Error, Result, bail};
 use regex::Regex;
@@ -48,6 +49,9 @@ impl Sql {
     }
 
     pub fn get_row_names(&self) -> Result<Vec<String>> {
+        if self.sql_tokens().is_empty() {
+            bail!("No tokens");
+        }
         let SqlToken::Complex {
             sql_keyword: _,
             inner,
@@ -167,8 +171,12 @@ impl Sql {
                     let Some(schema) = table_schema else { panic!() };
 
                     if output.is_empty() {
-                        let mut cells =
-                            sqlite.read_cells_from_file(file, schema.root_page as usize, None)?;
+                        let mut cells = Cells::read_cells_from_file(
+                            sqlite.header.page_size as u64,
+                            file,
+                            schema.root_page as usize,
+                            None,
+                        )?;
                         if let Some(id) = get_rows_pos(&rows, "id") {
                             cells.set_id_row(id);
                         }
@@ -198,8 +206,12 @@ impl Sql {
                 } => {
                     let Some(schema) = table_schema else { panic!() };
                     if output.is_empty() {
-                        let mut cells =
-                            sqlite.read_cells_from_file(file, schema.root_page as usize, None)?;
+                        let mut cells = Cells::read_cells_from_file(
+                            sqlite.header.page_size as u64,
+                            file,
+                            schema.root_page as usize,
+                            None,
+                        )?;
                         if let Some(id) = get_rows_pos(&rows, "id") {
                             cells.set_id_row(id);
                         }
@@ -245,7 +257,8 @@ impl Sql {
                     };
 
                     let now = Instant::now();
-                    let mut cells = sqlite.read_cells_from_file(
+                    let mut cells = Cells::read_cells_from_file(
+                        sqlite.header.page_size as u64,
                         file,
                         schema.root_page as usize,
                         Some((select_row, condition[2].as_str(), condition[1].as_str())),
@@ -269,8 +282,12 @@ impl Sql {
                 {
                     let Some(schema) = table_schema else { panic!() };
                     if output.is_empty() {
-                        let mut cells =
-                            sqlite.read_cells_from_file(file, schema.root_page as usize, None)?;
+                        let mut cells = Cells::read_cells_from_file(
+                            sqlite.header.page_size as u64,
+                            file,
+                            schema.root_page as usize,
+                            None,
+                        )?;
                         if let Some(id) = get_rows_pos(&rows, "id") {
                             cells.set_id_row(id);
                         }
@@ -426,7 +443,7 @@ impl SqlToken {
                     }
                 }
             }
-            _ => panic!(),
+            _ => return None,
         };
 
         Some(new)
@@ -516,6 +533,12 @@ pub enum SqlKeyword {
     Count,
     Index,
     On,
+    Foreign,
+    References,
+    Delete,
+    Update,
+    Action,
+    No,
 }
 impl SqlKeyword {
     fn parse(str: &str) -> Option<Self> {
@@ -535,6 +558,12 @@ impl SqlKeyword {
             "count" => Self::Count,
             "index" => Self::Index,
             "on" => Self::On,
+            "foreign" => Self::Foreign,
+            "references" => Self::References,
+            "delete" => Self::Delete,
+            "update" => Self::Update,
+            "action" => Self::Action,
+            "no" => Self::No,
             _ => return None,
         })
     }
