@@ -1,6 +1,7 @@
 <component name="ProjectRunConfigurationManager">
-  <configuration default="false" name="run -- sample.db &quot;select count(*) from raspberry&quot;" type="CargoCommandRunConfiguration" factoryName="Cargo Command">
-    <option name="command" value="run -- sample.db &quot;select count(*) from raspberry&quot;" />
+  <configuration default="false" name="run -- superheroes.db &quot;SELECT id, name FROM superheroes WHERE eye_color = 'Pink Eyes'&quot;" type="CargoCommandRunConfiguration" factoryName="Cargo Command">
+    <option name="buildProfileId" value="dev" />
+    <option name="command" value="run -- superheroes.db &quot;SELECT id, name FROM superheroes WHERE eye_color = 'Pink Eyes'&quot;" />
     <option name="workingDirectory" value="file://$PROJECT_DIR$" />
     <envs />
     <option name="emulateTerminal" value="true" />
