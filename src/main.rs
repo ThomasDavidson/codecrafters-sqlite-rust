@@ -128,82 +128,106 @@ impl Sqlite {
             self.header.page_size as u64,
         )?;
 
-        let mut headers: VecDeque<(BTreeHeader, u64)> =
-            vec![(header, full_schema.root_page)].into();
+        let mut headers: VecDeque<BTreeHeader> = vec![header].into();
 
-        while let Some((header, root)) = headers.pop_front() {
+        while let Some(header) = headers.pop_front() {
             file.seek(SeekFrom::Start(header.cell_content_start as u64))?;
             let largest_cell = BTreeCell::deserialize(file, &header.flag)?;
-
             let largest_id = largest_cell.row_id().unwrap();
 
-            if largest_id > id {
-                let p: Vec<_> = header.cell_pointers().iter().enumerate().collect();
-
-                let mut pointers = &p[..];
-
-                let mut mid_point = usize::MAX;
-                loop {
-                    if mid_point == 0 || pointers.len() / 2 == mid_point {
-                        break;
-                    }
-                    mid_point = pointers.len() / 2;
-                    if mid_point >= pointers.len() {
-                        break;
-                    }
-
-                    let pointer = pointers[mid_point];
-                    file.seek(SeekFrom::Start(*pointer.1))?;
-                    let cell = BTreeCell::deserialize(file, &header.flag)?;
-
-                    if cell.row_id().unwrap() <= id {
-                        pointers = &pointers[mid_point..];
-                    } else {
-                        pointers = &pointers[..mid_point];
-                    }
-
-                    match cell {
-                        BTreeCell::TableLeaf(table_leaf) => {
-                            if id != table_leaf.row_id {
-                                continue;
-                            }
-
-                            return Ok(table_leaf.payload);
-                        }
-                        BTreeCell::InteriorTable(interior_table) => {
-                            let new_header = (
-                                BTreeHeader::read_header_from_file(
-                                    file,
-                                    interior_table.left_child_page as usize,
-                                    self.header.page_size as u64,
-                                )?,
-                                interior_table.left_child_page as u64,
-                            );
-                            if id > interior_table.row_id {
-                                headers.push_back(new_header);
-                            } else {
-                                headers.push_front(new_header);
-                            }
-                        }
-                        _ => panic!("Index cells not supported for searching"),
-                    }
-                }
-            } else if let Some(right_leaf) = header.right_most_pointer {
+            if let Some(right_leaf) = header.right_most_pointer {
                 let header = BTreeHeader::read_header_from_file(
                     file,
                     right_leaf as usize,
                     self.header.page_size as u64,
                 )?;
 
-                if largest_id > id {
-                    headers.push_back((header, right_leaf as u64));
+                if largest_id <= id {
+                    headers.push_front(header);
+                }
+            }
+
+            let p: Vec<_> = header.cell_pointers().iter().enumerate().collect();
+
+            let mut binary_search = BinarySearch::new(p.as_slice());
+
+            loop {
+                let Ok(pointer) = binary_search.get().cloned() else {
+                    break;
+                };
+
+                file.seek(SeekFrom::Start(*pointer.1))?;
+                let cell = BTreeCell::deserialize(file, &header.flag)?;
+
+                let cell_row_id = cell.row_id().unwrap();
+
+                let end = if cell_row_id < id {
+                    binary_search.greater()
+                } else if cell_row_id > id {
+                    binary_search.lesser()
                 } else {
-                    headers.push_front((header, right_leaf as u64));
+                    if let Some(payload) = cell.payload() {
+                        return Ok(payload.to_owned());
+                    }
+                    Ok(())
+                };
+                if end.is_err() {
+                    break;
+                }
+
+                if let Some(left_child_page) = cell.left_child() {
+                    let new_header = BTreeHeader::read_header_from_file(
+                        file,
+                        left_child_page as usize,
+                        self.header.page_size as u64,
+                    )?;
+                    if id <= cell_row_id {
+                        headers.push_front(new_header);
+                    }
+                }
+
+                if cell_row_id == id {
+                    break;
                 }
             }
         }
 
         bail!("Id not found")
+    }
+}
+
+struct BinarySearch<'a, T> {
+    slice: &'a [T],
+}
+impl<'a, T> BinarySearch<'a, T> {
+    fn get(&self) -> Result<&T> {
+        let midpoint = self.mid_point();
+        if midpoint >= self.slice.len() {
+            bail!("")
+        }
+        Ok(&self.slice[midpoint])
+    }
+    fn new(slice: &'a [T]) -> BinarySearch<'a, T> {
+        Self { slice }
+    }
+    fn mid_point(&self) -> usize {
+        self.slice.len() / 2
+    }
+    fn greater(&mut self) -> Result<()> {
+        if self.slice.is_empty() {
+            bail!("Empty slice")
+        } else {
+            self.slice = &self.slice[(self.mid_point() + 1)..];
+            Ok(())
+        }
+    }
+    fn lesser(&mut self) -> Result<()> {
+        if self.slice.is_empty() {
+            bail!("Empty slice")
+        } else {
+            self.slice = &self.slice[..self.mid_point()];
+            Ok(())
+        }
     }
 }
 

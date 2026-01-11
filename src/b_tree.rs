@@ -390,6 +390,14 @@ impl BTreeCell {
             BTreeCell::IndexLeaf(_) => None,
         }
     }
+    pub fn payload(&self) -> Option<&Vec<RecordBodyFormat>> {
+        match self {
+            BTreeCell::IndexInterior(c) => Some(&c.payload),
+            BTreeCell::TableLeaf(c) => Some(&c.payload),
+            BTreeCell::IndexLeaf(c) => Some(&c.payload),
+            BTreeCell::InteriorTable(_) => None,
+        }
+    }
 }
 #[derive(Debug)]
 pub struct IndexLeaf {
