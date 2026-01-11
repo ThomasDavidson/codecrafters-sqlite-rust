@@ -160,8 +160,6 @@ impl Cells {
 
         let mut headers: VecDeque<(BTreeHeader, u64)> = vec![(header, root as u64)].into();
 
-        let mut conditional_root: u64 = u64::MAX;
-
         let mut ret = Cells::new(Vec::new());
 
         while let Some((header, root)) = headers.pop_front() {
@@ -211,18 +209,6 @@ impl Cells {
                             )?,
                             index_interior.left_child_page as u64,
                         ));
-
-                        if let Some(condition) = condition
-                            && !check_condition(&index_interior.payload, condition)
-                        {
-                            if !ret.cells.is_empty() {
-                                break;
-                            }
-                            continue;
-                        }
-
-                        conditional_root = index_interior.left_child_page as u64;
-                        headers.retain(|(_, root)| *root >= index_interior.left_child_page as u64);
 
                         let table_leaf = BTreeLeafCell {
                             row_id: 0,
