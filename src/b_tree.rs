@@ -167,9 +167,7 @@ impl Cells {
         while let Some((header, root)) = headers.pop_front() {
             let cells = BTreeCell::deserialize_cells(file, &header)?;
 
-            // eprintln!("{header:#X?}");
             for cell in cells {
-                // eprintln!("{root}\t{:#?}", cell);
                 match cell {
                     BTreeCell::TableLeaf(table_leaf) => {
                         if let Some(condition) = condition
@@ -184,9 +182,6 @@ impl Cells {
                         if let Some(condition) = condition
                             && !check_condition(&index_leaf.payload, condition)
                         {
-                            if root > conditional_root || ret.cells.len() > 1 {
-                                return Ok(ret);
-                            }
                             continue;
                         }
 
