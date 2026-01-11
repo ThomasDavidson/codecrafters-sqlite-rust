@@ -158,11 +158,12 @@ impl Cells {
     ) -> Result<Self> {
         let header: BTreeHeader = BTreeHeader::read_header_from_file(file, root, page_size)?;
 
-        let mut headers: VecDeque<(BTreeHeader, u64)> = vec![(header, root as u64)].into();
+        let mut headers: VecDeque<BTreeHeader> = vec![header].into();
 
         let mut ret = Cells::new(Vec::new());
+        let mut matched_index_leaf_count: usize = 0;
 
-        while let Some((header, root)) = headers.pop_front() {
+        while let Some(header) = headers.pop_front() {
             let cells = BTreeCell::deserialize_cells(file, &header)?;
 
             for cell in cells {
@@ -180,8 +181,12 @@ impl Cells {
                         if let Some(condition) = condition
                             && !check_condition(&index_leaf.payload, condition)
                         {
+                            if matched_index_leaf_count > 1 {
+                                return Ok(ret);
+                            }
                             continue;
                         }
+                        matched_index_leaf_count += 1;
 
                         let table_leaf = BTreeLeafCell {
                             row_id: 0,
@@ -191,31 +196,28 @@ impl Cells {
                         ret.cells.push(table_leaf);
                     }
                     BTreeCell::InteriorTable(interior_table) => {
-                        headers.push_back((
-                            BTreeHeader::read_header_from_file(
-                                file,
-                                interior_table.left_child_page as usize,
-                                page_size,
-                            )?,
-                            interior_table.left_child_page as u64,
-                        ));
+                        headers.push_back(BTreeHeader::read_header_from_file(
+                            file,
+                            interior_table.left_child_page as usize,
+                            page_size,
+                        )?);
                     }
                     BTreeCell::IndexInterior(index_interior) => {
-                        headers.push_back((
-                            BTreeHeader::read_header_from_file(
-                                file,
-                                index_interior.left_child_page as usize,
-                                page_size,
-                            )?,
-                            index_interior.left_child_page as u64,
-                        ));
-
-                        let table_leaf = BTreeLeafCell {
-                            row_id: 0,
-                            payload: index_interior.payload,
-                            overflow_page: index_interior.overflow_page,
-                        };
-                        ret.cells.push(table_leaf);
+                        headers.push_back(BTreeHeader::read_header_from_file(
+                            file,
+                            index_interior.left_child_page as usize,
+                            page_size,
+                        )?);
+                        if let Some(condition) = condition
+                            && check_condition(&index_interior.payload, condition)
+                        {
+                            let table_leaf = BTreeLeafCell {
+                                row_id: 0,
+                                payload: index_interior.payload,
+                                overflow_page: index_interior.overflow_page,
+                            };
+                            ret.cells.push(table_leaf);
+                        }
                     }
                 }
             }
@@ -223,7 +225,7 @@ impl Cells {
             if let Some(right_leaf) = header.right_most_pointer {
                 let header =
                     BTreeHeader::read_header_from_file(file, right_leaf as usize, page_size)?;
-                headers.push_back((header, right_leaf as u64));
+                headers.push_back(header);
             }
         }
 
