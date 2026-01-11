@@ -24,7 +24,7 @@ impl Sql {
         let strip_string = strip_string.replace("  ", " ");
         let text = strip_string.as_str();
 
-        let regex = Regex::new(r#"((?:[\w*]+|, | = | *\(.*\)|".*"|'.*')+)"#).unwrap();
+        let regex = Regex::new(r#"((?:[\w*\[\]]+|, | = | *\(.*\)|".*"|'.*')+)"#).unwrap();
 
         let mut keywords: Vec<&str> = Vec::new();
         for (_, [capture]) in regex.captures_iter(text).map(|c| c.extract()) {
@@ -397,11 +397,6 @@ impl SqlToken {
             .collect();
         let text2_tokens_count = text2_tokens.len();
 
-        // eprintln!(
-        //     "PRIMARY: {:?}, TEXT: {:?}, SECONDARY_KEYWORD: {:?}, TEXT2: {:?}, TEXT2_TOKENS_COUNT: {:?}",
-        //     primary, text, secondary_keyword, text2, text2_tokens_count
-        // );
-        //
         let new = match (primary, text, secondary_keyword, text2, text2_tokens_count) {
             (Some(sql_keyword), _, None, string, 1) => Self::Literal {
                 sql_keyword,

@@ -259,10 +259,7 @@ pub enum BTreeCell {
 }
 
 impl BTreeCell {
-    pub fn deserialize<T: Read>(
-        file: &mut T,
-        cell_type: &BTreeCellType,
-    ) -> Result<Self, io::Error> {
+    pub fn deserialize<T: Read>(file: &mut T, cell_type: &BTreeCellType) -> Result<Self> {
         let left_child = match cell_type {
             BTreeCellType::IndexInterior | BTreeCellType::TableInterior => {
                 let mut buffer = [0; 4];
@@ -308,9 +305,7 @@ impl BTreeCell {
 
                 for record in &record_formats {
                     if read_total > payload_len as usize {
-                        eprintln!("Read:{read_total} Size: {payload_len}");
-                        eprintln!("{payload:?}");
-                        panic!("");
+                        bail!("Error Reading Cell");
                     }
                     let size = record.size();
                     read_total += size;
@@ -389,8 +384,8 @@ impl BTreeCell {
     }
     pub fn left_child(&self) -> Option<u32> {
         match self {
-            BTreeCell::InteriorTable(interior) => Some(interior.left_child_page),
-            BTreeCell::IndexInterior(interior) => Some(interior.left_child_page),
+            BTreeCell::InteriorTable(c) => Some(c.left_child_page),
+            BTreeCell::IndexInterior(c) => Some(c.left_child_page),
             BTreeCell::TableLeaf(_) => None,
             BTreeCell::IndexLeaf(_) => None,
         }

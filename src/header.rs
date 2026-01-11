@@ -6,10 +6,10 @@ pub struct Header {
     pub page_size: u16,
     _file_format_write_version: u8,
     _file_format_read_version: u8,
-    schema_format: u32,
+    _schema_format: u32,
     pub _database_size: u32,
     _first_freelist_trunk_page: u32,
-    freelist_page_amount: u32,
+    _freelist_page_amount: u32,
 }
 
 impl Header {
@@ -27,8 +27,8 @@ impl Header {
             _file_format_read_version: u8::from_be(header[19]),
             _database_size: u32::from_be_bytes(header[28..32].try_into().unwrap()),
             _first_freelist_trunk_page: u32::from_be_bytes(header[32..36].try_into().unwrap()),
-            freelist_page_amount: u32::from_be_bytes(header[36..40].try_into().unwrap()),
-            schema_format: u32::from_be_bytes(header[44..48].try_into().unwrap()),
+            _freelist_page_amount: u32::from_be_bytes(header[36..40].try_into().unwrap()),
+            _schema_format: u32::from_be_bytes(header[44..48].try_into().unwrap()),
         })
     }
 }

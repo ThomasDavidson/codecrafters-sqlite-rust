@@ -20,7 +20,6 @@ use std::time::Instant;
 struct Sqlite {
     header: Header,
     pub schema: (BTreeHeader, Vec<Schema>),
-    // pub b_trees_contents: Vec<BTreeHeader>,
 }
 
 impl Sqlite {
@@ -40,20 +39,7 @@ impl Sqlite {
         Ok(Self {
             header,
             schema: (schema_header, schemas),
-            // b_trees_contents,
         })
-    }
-
-    fn get_b_tree(&self, file: &mut File, root: usize) -> Result<(BTreeHeader, Vec<BTreeCell>)> {
-        let Ok(header) =
-            BTreeHeader::read_header_from_file(file, root, self.header.page_size as u64)
-        else {
-            bail!("deserialize error")
-        };
-
-        let btree_cells = BTreeCell::deserialize_cells(file, &header)?;
-
-        Ok((header, btree_cells))
     }
 
     fn get_schema(&self, table: &str, index_rows: Option<&Vec<String>>) -> Result<(&Schema, bool)> {
